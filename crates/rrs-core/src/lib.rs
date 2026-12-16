@@ -4,6 +4,8 @@
 //!
 //! * [`scene`] — scenes, scene items, transforms, alignment and bounds
 //! * [`source`] — colour, gradient, image, text, nested scene, clip, capture
+//! * [`capture`] — screen/camera capture providers decoded from FFmpeg
+//! * [`stream`] — RTMP/SRT output through an FFmpeg child process
 //! * [`compositor`] — the deterministic software rasteriser
 //! * [`filters`] — video filter chain (colour correction, keys, crop, scroll, …)
 //! * [`transition`] — cut / fade / slide / wipe / stinger
@@ -18,6 +20,7 @@
 //! `x86_64-linux-android`) and for the host test runner.
 
 pub mod audio;
+pub mod capture;
 pub mod compositor;
 pub mod config;
 pub mod demo;
@@ -29,6 +32,7 @@ pub mod mux;
 pub mod pipeline;
 pub mod scene;
 pub mod source;
+pub mod stream;
 pub mod text;
 pub mod transition;
 

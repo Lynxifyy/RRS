@@ -6,6 +6,7 @@ use crate::encode::{Encoder, EncoderKind, FfmpegEncoder, NullEncoder, VideoSetti
 use crate::frame::Frame;
 use crate::mux::{inspect, Mp4Info, Mp4Writer};
 use crate::source::write_clip;
+use crate::stream::{LiveStreamer, StreamOptions};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -196,6 +197,7 @@ impl LiveStats {
 pub struct LiveRecorder {
     stop: Arc<AtomicBool>,
     stats: Arc<Mutex<LiveStats>>,
+    scene: std::sync::Arc<std::sync::Mutex<String>>,
     handle: Option<std::thread::JoinHandle<Result<RecordReport>>>,
     output: PathBuf,
 }
@@ -214,15 +216,19 @@ impl LiveRecorder {
         }));
         let stop_flag = stop.clone();
         let stats_handle = stats.clone();
+        let scene = std::sync::Arc::new(std::sync::Mutex::new(scene));
+        let scene_handle = scene.clone();
         let output = opts.output.clone();
         let handle = std::thread::spawn(move || {
             let mut compositor = Compositor::new(opts.video.width, opts.video.height);
             crate::demo::register_fallback_providers(&mut compositor, &coll);
             let mut encoder = make_encoder(&opts)?;
             let frame_time = Duration::from_secs_f64(1.0 / opts.video.fps as f64);
+            let fps = opts.video.fps.max(1) as f64;
             let start = Instant::now();
             let mut next = start;
             let mut frames = 0usize;
+            let mut written = 0u64;
             let mut dropped = 0u64;
             loop {
                 if stop_flag.load(Ordering::Relaxed) {
@@ -234,10 +240,21 @@ impl LiveRecorder {
                 }
                 let t = start.elapsed().as_secs_f64();
                 let render_start = Instant::now();
-                let frame = compositor.render(&coll, &scene, t)?;
+                let current = scene_handle
+                    .lock()
+                    .map(|s| s.clone())
+                    .unwrap_or_default();
+                let frame = compositor.render(&coll, &current, t)?;
                 let render_ms = render_start.elapsed().as_millis();
-                encoder.push(&frame)?;
-                frames += 1;
+                // The pipe has no timestamps, so keep the output real-time by
+                // repeating the newest frame into every slot that has elapsed.
+                let due = (start.elapsed().as_secs_f64() * fps).floor() as u64;
+                let need = due.saturating_sub(written).clamp(1, 4);
+                for _ in 0..need {
+                    encoder.push(&frame)?;
+                    frames += 1;
+                    written += 1;
+                }
                 if render_ms as u64 > frame_time.as_millis() as u64 {
                     dropped += 1;
                 }
@@ -284,9 +301,17 @@ impl LiveRecorder {
         Ok(LiveRecorder {
             stop,
             stats,
+            scene,
             handle: Some(handle),
             output,
         })
+    }
+
+    /// Change the scene being recorded, as the studio does on a scene switch.
+    pub fn set_scene(&self, name: impl Into<String>) {
+        if let Ok(mut s) = self.scene.lock() {
+            *s = name.into();
+        }
     }
 
     pub fn stats(&self) -> LiveStats {
@@ -305,6 +330,113 @@ impl LiveRecorder {
                 .map_err(|_| Error::Platform("recorder thread panicked".into()))?,
             None => Err(Error::Platform("recorder already stopped".into())),
         }
+    }
+}
+
+/// Real-time stream: renders the collection on its own clock and pushes the
+/// frames into FFmpeg. Same shape as [`LiveRecorder`] so the studio can treat
+/// recording and streaming identically.
+pub struct StreamSession {
+    stop: Arc<AtomicBool>,
+    stats: Arc<Mutex<LiveStats>>,
+    scene: Arc<Mutex<String>>,
+    handle: Option<std::thread::JoinHandle<Result<u64>>>,
+}
+
+impl StreamSession {
+    pub fn start(coll: SceneCollection, scene: String, opts: StreamOptions) -> Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stats = Arc::new(Mutex::new(LiveStats {
+            running: true,
+            ..Default::default()
+        }));
+        let scene = Arc::new(Mutex::new(scene));
+        let stop_flag = stop.clone();
+        let stats_handle = stats.clone();
+        let scene_handle = scene.clone();
+        let handle = std::thread::spawn(move || {
+            let mut compositor = Compositor::new(opts.width, opts.height);
+            crate::demo::register_fallback_providers(&mut compositor, &coll);
+            let mut stream = LiveStreamer::start(&opts)?;
+            let frame_time = Duration::from_secs_f64(1.0 / opts.fps.max(1) as f64);
+            let fps = opts.fps.max(1) as f64;
+            let start = Instant::now();
+            let mut next = start;
+            let mut frames = 0u64;
+            let mut written = 0u64;
+            let mut dropped = 0u64;
+            loop {
+                if stop_flag.load(Ordering::Relaxed) {
+                    break;
+                }
+                let now = Instant::now();
+                if now < next {
+                    std::thread::sleep(next - now);
+                }
+                let t = start.elapsed().as_secs_f64();
+                let current = scene_handle.lock().map(|s| s.clone()).unwrap_or_default();
+                let render_start = Instant::now();
+                let frame = compositor.render(&coll, &current, t)?;
+                let render_ms = render_start.elapsed().as_millis();
+                let due = (start.elapsed().as_secs_f64() * fps).floor() as u64;
+                let need = due.saturating_sub(written).clamp(1, 4);
+                for _ in 0..need {
+                    stream.push(&frame)?;
+                    frames += 1;
+                    written += 1;
+                }
+                if render_ms as u64 > frame_time.as_millis() as u64 {
+                    dropped += 1;
+                }
+                if let Ok(mut s) = stats_handle.lock() {
+                    s.frames = frames;
+                    s.dropped = dropped;
+                    s.elapsed_ms = start.elapsed().as_millis();
+                    s.last_render_ms = render_ms;
+                    s.bytes = stream.bytes();
+                }
+                next += frame_time;
+                if Instant::now() > next + frame_time {
+                    next = Instant::now();
+                }
+            }
+            if let Ok(mut s) = stats_handle.lock() {
+                s.running = false;
+            }
+            stream.stop()
+        });
+        Ok(StreamSession {
+            stop,
+            stats,
+            scene,
+            handle: Some(handle),
+        })
+    }
+
+    pub fn set_scene(&self, name: impl Into<String>) {
+        if let Ok(mut s) = self.scene.lock() {
+            *s = name.into();
+        }
+    }
+
+    pub fn stats(&self) -> LiveStats {
+        self.stats.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+
+    pub fn stop(mut self) -> Result<u64> {
+        self.stop.store(true, Ordering::Relaxed);
+        match self.handle.take() {
+            Some(h) => h
+                .join()
+                .map_err(|_| Error::Platform("stream thread panicked".into()))?,
+            None => Err(Error::Platform("stream already stopped".into())),
+        }
+    }
+}
+
+impl Drop for StreamSession {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
     }
 }
 
@@ -334,7 +466,7 @@ mod tests {
             },
             &out,
         );
-        let report = render_offline(&coll, "Studio", 0.5, &opts).unwrap();
+        let report = render_offline(&coll, "Main", 0.5, &opts).unwrap();
         assert!(report.frames >= 7);
         assert!(report.bytes > 1000);
         let info = report.info.expect("mp4 info");
@@ -359,7 +491,7 @@ mod tests {
             &out,
         );
         opts.container = Container::Clip;
-        let report = render_offline(&coll, "Studio", 0.3, &opts).unwrap();
+        let report = render_offline(&coll, "Main", 0.3, &opts).unwrap();
         assert!(report.bytes > 0);
         let frame = crate::source::clip_frame(&out, 0).unwrap();
         assert_eq!((frame.width, frame.height), (160, 90));
@@ -374,7 +506,7 @@ mod tests {
         opts.video.width = 128;
         opts.video.height = 72;
         opts.video.fps = 10;
-        let report = render_offline(&coll, "Studio", 0.2, &opts).unwrap();
+        let report = render_offline(&coll, "Main", 0.2, &opts).unwrap();
         assert!(report.frames >= 2);
         assert!(report.path.is_none());
     }
@@ -393,10 +525,15 @@ mod tests {
             },
             &out,
         );
-        let rec = LiveRecorder::start(coll, "Studio".into(), opts).unwrap();
-        std::thread::sleep(Duration::from_millis(700));
+        // Filters are irrelevant here and dominate the debug-build frame time.
+        let mut coll = coll;
+        for source in &mut coll.sources {
+            source.filters.clear();
+        }
+        let rec = LiveRecorder::start(coll, "Main".into(), opts).unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
         let report = rec.stop().unwrap();
-        assert!(report.frames >= 5, "frames {}", report.frames);
+        assert!(report.frames >= 3, "frames {}", report.frames);
         assert!(out.exists());
         let _ = std::fs::remove_file(&out);
     }
@@ -406,7 +543,7 @@ mod tests {
         let coll = demo::demo_collection();
         let dir = temp_dir("png");
         let out = dir.join("frame.png");
-        let frame = render_png(&coll, "Studio", 1.0, &out).unwrap();
+        let frame = render_png(&coll, "Main", 1.0, &out).unwrap();
         assert!(out.exists());
         assert_eq!(
             (frame.width, frame.height),

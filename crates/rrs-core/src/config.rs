@@ -225,6 +225,16 @@ pub struct OutputConfig {
     pub preset: String,
     #[serde(default)]
     pub ffmpeg: Option<String>,
+    /// RTMP/SRT ingest, e.g. `rtmp://live.twitch.tv/app`.
+    #[serde(default = "default_stream_url")]
+    pub stream_url: String,
+    /// Stream key, appended to `stream_url`.
+    #[serde(default)]
+    pub stream_key: String,
+}
+
+fn default_stream_url() -> String {
+    "rtmp://localhost/live".into()
 }
 
 fn default_directory() -> PathBuf {
@@ -246,6 +256,8 @@ impl Default for OutputConfig {
             keyint_secs: keyint(),
             preset: preset(),
             ffmpeg: None,
+            stream_url: default_stream_url(),
+            stream_key: String::new(),
         }
     }
 }

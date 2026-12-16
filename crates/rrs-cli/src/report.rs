@@ -217,7 +217,7 @@ pub fn bench(seconds: f64, json: bool) -> Result<()> {
         let start = Instant::now();
         for i in 0..frames {
             let t = i as f64 / 60.0;
-            let frame = compositor.render(&coll, "Studio", t)?;
+            let frame = compositor.render(&coll, "Main", t)?;
             encoder.push(&frame)?;
         }
         let elapsed = start.elapsed().as_secs_f64();
@@ -238,7 +238,7 @@ pub fn bench(seconds: f64, json: bool) -> Result<()> {
 
     if json {
         let v = serde_json::json!({
-            "scene": "Studio",
+            "scene": "Main",
             "results": rows.iter().map(|(w,h,fps,ms)| serde_json::json!({
                 "width": w, "height": h, "fps": fps, "ms_per_frame": ms
             })).collect::<Vec<_>>(),

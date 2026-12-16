@@ -261,40 +261,47 @@ fn color_correction(
     opacity: f32,
 ) {
     let gamma = if gamma <= 0.001 { 1.0 } else { gamma };
+    let inv_gamma = 1.0 / gamma;
+    let do_gamma = (gamma - 1.0).abs() > 1e-3;
     let hue = hue_shift / 360.0;
+    let do_hue = hue.abs() > 1e-4;
+    let do_sat = (saturation - 1.0).abs() > 1e-4;
+    let alpha = opacity.clamp(0.0, 1.0);
     for px in frame.data.chunks_exact_mut(4) {
-        let c = Color::rgba(px[0], px[1], px[2], px[3]);
-        let mut rgb = [c.r as f32 / 255.0, c.g as f32 / 255.0, c.b as f32 / 255.0];
-        for v in rgb.iter_mut() {
-            *v = (*v + brightness).clamp(0.0, 1.0);
-            *v = ((*v - 0.5) * contrast + 0.5).clamp(0.0, 1.0);
-            *v = v.powf(1.0 / gamma);
+        let mut r = px[0] as f32 / 255.0;
+        let mut g = px[1] as f32 / 255.0;
+        let mut b = px[2] as f32 / 255.0;
+        r = ((r + brightness).clamp(0.0, 1.0) - 0.5) * contrast + 0.5;
+        g = ((g + brightness).clamp(0.0, 1.0) - 0.5) * contrast + 0.5;
+        b = ((b + brightness).clamp(0.0, 1.0) - 0.5) * contrast + 0.5;
+        if do_sat {
+            let luma = 0.299 * r + 0.587 * g + 0.114 * b;
+            r = luma + (r - luma) * saturation;
+            g = luma + (g - luma) * saturation;
+            b = luma + (b - luma) * saturation;
         }
-        if saturation != 1.0 {
-            let luma = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
-            for v in rgb.iter_mut() {
-                *v = (luma + (*v - luma) * saturation).clamp(0.0, 1.0);
-            }
+        if do_gamma {
+            r = r.clamp(0.0, 1.0).powf(inv_gamma);
+            g = g.clamp(0.0, 1.0).powf(inv_gamma);
+            b = b.clamp(0.0, 1.0).powf(inv_gamma);
         }
-        if hue != 0.0 {
+        if do_hue {
             let c = Color::rgba(
-                (rgb[0] * 255.0).round() as u8,
-                (rgb[1] * 255.0).round() as u8,
-                (rgb[2] * 255.0).round() as u8,
+                (r.clamp(0.0, 1.0) * 255.0) as u8,
+                (g.clamp(0.0, 1.0) * 255.0) as u8,
+                (b.clamp(0.0, 1.0) * 255.0) as u8,
                 255,
             );
             let (h, s, v) = c.to_hsv();
             let shifted = Color::from_hsv(h + hue, s, v, 255);
-            rgb = [
-                shifted.r as f32 / 255.0,
-                shifted.g as f32 / 255.0,
-                shifted.b as f32 / 255.0,
-            ];
+            r = shifted.r as f32 / 255.0;
+            g = shifted.g as f32 / 255.0;
+            b = shifted.b as f32 / 255.0;
         }
-        px[0] = (rgb[0] * 255.0).round().clamp(0.0, 255.0) as u8;
-        px[1] = (rgb[1] * 255.0).round().clamp(0.0, 255.0) as u8;
-        px[2] = (rgb[2] * 255.0).round().clamp(0.0, 255.0) as u8;
-        px[3] = (px[3] as f32 * opacity.clamp(0.0, 1.0)).round() as u8;
+        px[0] = (r.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        px[1] = (g.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        px[2] = (b.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        px[3] = (px[3] as f32 * alpha + 0.5) as u8;
     }
 }
 
@@ -393,40 +400,39 @@ fn scroll(frame: &mut Frame, speed_x: f32, speed_y: f32, t: f64) {
 }
 
 fn sharpen(frame: &mut Frame, amount: f32) {
+    let amount = amount.clamp(0.0, 1.0);
     if amount <= 0.0 {
         return;
     }
-    let src = frame.clone();
-    let w = frame.width as i32;
-    let h = frame.height as i32;
+    let w = frame.width as usize;
+    let h = frame.height as usize;
+    if w == 0 || h == 0 {
+        return;
+    }
+    let src = frame.data.clone();
+    let data = &mut frame.data;
+    let at = |x: usize, y: usize, c: usize| src[(y * w + x) * 4 + c] as f32;
     for y in 0..h {
+        let y0 = y.saturating_sub(1);
+        let y2 = (y + 1).min(h - 1);
         for x in 0..w {
-            let mut acc = [0.0f32; 3];
-            let kernel = [[-1.0, -1.0, -1.0], [-1.0, 9.0, -1.0], [-1.0, -1.0, -1.0]];
-            for (ky, row) in kernel.iter().enumerate() {
-                for (kx, k) in row.iter().enumerate() {
-                    let sx = (x + kx as i32 - 1).clamp(0, w - 1) as u32;
-                    let sy = (y + ky as i32 - 1).clamp(0, h - 1) as u32;
-                    let c = src.pixel(sx, sy);
-                    acc[0] += c.r as f32 * k;
-                    acc[1] += c.g as f32 * k;
-                    acc[2] += c.b as f32 * k;
-                }
+            let x0 = x.saturating_sub(1);
+            let x2 = (x + 1).min(w - 1);
+            let base = (y * w + x) * 4;
+            for c in 0..3 {
+                let sum = at(x0, y0, c)
+                    + at(x, y0, c)
+                    + at(x2, y0, c)
+                    + at(x0, y, c)
+                    + at(x2, y, c)
+                    + at(x0, y2, c)
+                    + at(x, y2, c)
+                    + at(x2, y2, c);
+                let center = at(x, y, c);
+                let sharp = 9.0 * center - sum;
+                let orig = src[base + c] as f32;
+                data[base + c] = (orig + (sharp - orig) * amount).clamp(0.0, 255.0) as u8;
             }
-            let orig = src.pixel(x as u32, y as u32);
-            let mix = |o: u8, s: f32| {
-                (o as f32 + (s - o as f32) * amount.clamp(0.0, 1.0)).clamp(0.0, 255.0) as u8
-            };
-            frame.set_pixel(
-                x as u32,
-                y as u32,
-                Color::rgba(
-                    mix(orig.r, acc[0]),
-                    mix(orig.g, acc[1]),
-                    mix(orig.b, acc[2]),
-                    orig.a,
-                ),
-            );
         }
     }
 }

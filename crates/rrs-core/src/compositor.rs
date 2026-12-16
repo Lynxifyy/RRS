@@ -119,6 +119,21 @@ impl Compositor {
         Ok(target)
     }
 
+    /// The rendered size of a source at time `t`.
+    ///
+    /// The preview needs it to hit-test and drag items on the canvas, which is
+    /// the only place the source's intrinsic size matters to the UI.
+    pub fn source_size(
+        &mut self,
+        coll: &SceneCollection,
+        source_id: &str,
+        t: f64,
+    ) -> Option<(u32, u32)> {
+        let source = coll.source(source_id)?;
+        let frame = self.source_frame(coll, source, t, 0.0, 0).ok()??;
+        Some((frame.width, frame.height))
+    }
+
     /// Render at a reduced size for previews; the aspect ratio is preserved.
     pub fn render_preview(
         &mut self,
@@ -633,11 +648,14 @@ mod preview_tests {
         demo::register_fallback_providers(&mut c, &coll);
         let t0 = std::time::Instant::now();
         for i in 0..20 {
-            c.render(&coll, "Studio", i as f64 * 0.033).unwrap();
+            c.render(&coll, "Main", i as f64 * 0.033).unwrap();
         }
         let per = t0.elapsed().as_secs_f64() * 1000.0 / 20.0;
         println!("scaled 640x360 render: {per:.2} ms/frame");
-        assert!(per < 500.0);
+        // Debug builds run the filters with no optimisation; release is ~40x
+        // faster, so the budget depends on the profile.
+        let budget = if cfg!(debug_assertions) { 2000.0 } else { 200.0 };
+        assert!(per < budget, "{per:.1} ms/frame");
     }
 
     #[test]
@@ -645,11 +663,11 @@ mod preview_tests {
         let coll = demo::demo_collection();
         let mut full = Compositor::new(coll.canvas.width, coll.canvas.height);
         demo::register_fallback_providers(&mut full, &coll);
-        let a = full.render(&coll, "Studio", 2.0).unwrap();
+        let a = full.render(&coll, "Main", 2.0).unwrap();
         let reference = a.resize(640, 360, ScaleMode::Bilinear);
         let mut small = Compositor::new(coll.canvas.width, coll.canvas.height);
         demo::register_fallback_providers(&mut small, &coll);
-        let b = small.render_preview(&coll, "Studio", 2.0, 640).unwrap();
+        let b = small.render_preview(&coll, "Main", 2.0, 640).unwrap();
         assert_eq!((b.width, b.height), (640, 360));
         // The footer bar occupies the bottom 84 px of the 1080 px canvas.
         let footer_a = reference.pixel(320, 350);

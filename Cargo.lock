@@ -2087,7 +2087,7 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "rrs-android-bridge"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "jni 0.21.1",
  "rrs-core",
@@ -2097,7 +2097,7 @@ dependencies = [
 
 [[package]]
 name = "rrs-cli"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "clap",
  "rrs-core",
@@ -2107,7 +2107,7 @@ dependencies = [
 
 [[package]]
 name = "rrs-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "ab_glyph",
  "png 0.17.16",
@@ -2117,7 +2117,7 @@ dependencies = [
 
 [[package]]
 name = "rrs-desktop"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "eframe",
  "egui",

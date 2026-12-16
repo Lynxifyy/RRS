@@ -12,6 +12,7 @@ use crate::math::{Color, Vec2};
 use crate::scene::{Align as _Align, Bounds, Scene, SceneItem, Transform};
 use crate::source::{Source, SourceKind, TestPatternProvider};
 use crate::text::{Background, FontFace, Outline, TextAlign, TextStyle};
+use crate::transition::{Direction, Transition, TransitionKind};
 
 const INK: Color = Color::rgb(11, 16, 32);
 const VIOLET: Color = Color::rgb(64, 28, 110);
@@ -70,72 +71,47 @@ pub fn demo_collection() -> SceneCollection {
 
     // ---------------------------------------------------------------- sources
     coll.add_source(Source::new(
-        "bg",
-        "Wallpaper",
+        "backdrop",
+        "Backdrop",
         SourceKind::Gradient {
-            from: INK,
-            to: VIOLET,
-            angle: 35.0,
+            from: Color::rgb(16, 20, 38),
+            to: Color::rgb(52, 26, 74),
+            angle: 30.0,
             width: 1920,
             height: 1080,
         },
     ));
     coll.add_source(Source::new(
-        "display",
-        "Display Capture",
+        "game",
+        "Game Capture",
         SourceKind::Capture {
             device: "display".into(),
-            label: "Display Capture".into(),
+            label: "Game Capture".into(),
         },
     ));
     coll.add_source(Source::new(
-        "frame",
-        "Display Frame",
-        SourceKind::Gradient {
-            from: Color::rgb(38, 44, 66),
-            to: Color::rgb(28, 32, 52),
-            angle: 90.0,
-            width: 1544,
-            height: 879,
-        },
-    ));
-    coll.add_source(Source::new(
-        "header",
-        "Header Bar",
-        SourceKind::Gradient {
-            from: Color::rgba(10, 12, 22, 235),
-            to: Color::rgba(30, 18, 52, 235),
-            angle: 0.0,
-            width: 1920,
-            height: 96,
-        },
-    ));
-    coll.add_source(Source::new(
-        "footer",
-        "Footer Bar",
-        SourceKind::Gradient {
-            from: Color::rgba(12, 14, 26, 235),
-            to: Color::rgba(28, 20, 44, 235),
-            angle: 0.0,
-            width: 1920,
-            height: 84,
+        "webcam",
+        "Video Capture Device",
+        SourceKind::Capture {
+            device: "camera".into(),
+            label: "Cam Link 4K".into(),
         },
     ));
     coll.add_source(text_source(
         "title",
-        "Studio Title",
+        "Title",
         "Rust Recording Studio",
-        52.0,
+        74.0,
         FontFace::Bold,
         Color::WHITE,
         TextAlign::Left,
         false,
     ));
     coll.add_source(text_source(
-        "tagline",
-        "Tagline",
-        "scenes · sources · filters · transitions",
-        24.0,
+        "subtitle",
+        "Subtitle",
+        "scenes · sources · filters · transitions · mixer",
+        30.0,
         FontFace::Mono,
         CYAN,
         TextAlign::Left,
@@ -152,186 +128,161 @@ pub fn demo_collection() -> SceneCollection {
         true,
     ));
     coll.add_source(text_source(
-        "stats",
-        "Output Stats",
-        "1920x1080 · 60 fps · H.264 · 6 Mbps",
-        22.0,
-        FontFace::Mono,
-        Color::rgb(170, 180, 200),
+        "lower_third",
+        "Lower Third",
+        "LIVE  ·  RRS 1.1",
+        34.0,
+        FontFace::Bold,
+        Color::WHITE,
         TextAlign::Left,
         false,
     ));
-    coll.add_source(text_source(
-        "live",
-        "Live Badge",
-        "● LIVE",
-        26.0,
-        FontFace::Bold,
-        Color::rgb(255, 90, 90),
-        TextAlign::Left,
-        false,
-    ));
-    coll.add_source(text_source(
-        "elapsed",
-        "Elapsed",
-        "{elapsed}",
-        26.0,
-        FontFace::Mono,
-        Color::rgb(220, 226, 240),
-        TextAlign::Right,
-        true,
-    ));
-    coll.add_source(text_source(
-        "watermark",
-        "Watermark",
-        "RRS",
-        220.0,
-        FontFace::Bold,
-        Color::rgba(255, 255, 255, 255),
-        TextAlign::Center,
-        false,
+    coll.add_source(Source::new(
+        "ticker_bar",
+        "Ticker Bar",
+        SourceKind::Gradient {
+            from: Color::rgba(20, 24, 44, 235),
+            to: Color::rgba(40, 24, 60, 235),
+            angle: 0.0,
+            width: 1920,
+            height: 74,
+        },
     ));
     coll.add_source(Source::new(
         "mic",
         "Microphone",
         SourceKind::Audio {
-            device: "default_mic".into(),
-            label: "Microphone (default)".into(),
-            monitor: true,
+            device: "default".into(),
+            label: "Microphone".into(),
+            monitor: false,
         },
     ));
     coll.add_source(Source::new(
         "desktop_audio",
         "Desktop Audio",
         SourceKind::Audio {
-            device: "default_output".into(),
+            device: "monitor".into(),
             label: "Desktop Audio".into(),
             monitor: false,
         },
     ));
 
-    // --------------------------------------------------------------- scene one
-    let mut studio = Scene::new("Studio").with_background(INK);
-    studio.add(SceneItem::new("s_bg", "bg", Transform::default()));
-    studio.add(SceneItem::new(
-        "s_frame",
-        "frame",
-        Transform::at(188.0, 118.0),
-    ));
-    studio.add(SceneItem::new(
-        "s_display",
-        "display",
-        Transform::at(200.0, 130.0),
-    ));
-    studio.add(SceneItem::new(
-        "s_header",
-        "header",
-        Transform::at(0.0, 0.0),
-    ));
-    studio.add(SceneItem::new(
-        "s_title",
-        "title",
-        Transform::at(48.0, 16.0),
-    ));
-    studio.add(SceneItem::new(
-        "s_tagline",
-        "tagline",
-        Transform::at(50.0, 66.0),
-    ));
-    studio.add(SceneItem::new("s_clock", "clock", {
-        let mut t = Transform::at(1872.0, 26.0);
-        t.align = _Align::TopRight;
-        t
-    }));
-    studio.add(SceneItem::new(
-        "s_footer",
-        "footer",
-        Transform::at(0.0, 996.0),
-    ));
-    studio.add(SceneItem::new(
-        "s_live",
-        "live",
-        Transform::at(48.0, 1014.0),
-    ));
-    studio.add(SceneItem::new(
-        "s_stats",
-        "stats",
-        Transform::at(220.0, 1018.0),
-    ));
-    studio.add(SceneItem::new("s_elapsed", "elapsed", {
-        let mut t = Transform::at(1872.0, 1018.0);
-        t.align = _Align::TopRight;
-        t
-    }));
-    let mut wm = SceneItem::new("s_watermark", "watermark", {
-        let mut t = Transform::at(1690.0, 760.0);
-        t.scale = Vec2::new(0.28, 0.28);
-        t.align = _Align::TopRight;
-        t
-    });
-    wm = wm.with_opacity(0.16).with_blend(BlendMode::Screen);
-    studio.add(wm);
-    coll.add_scene(studio);
+    if let Some(title) = coll.source_mut("title") {
+        title.filters.push(Filter::ColorCorrection {
+            brightness: 0.02,
+            contrast: 1.08,
+            saturation: 1.15,
+            gamma: 1.0,
+            hue_shift: 0.0,
+            opacity: 1.0,
+        });
+    }
+    if let Some(webcam) = coll.source_mut("webcam") {
+        webcam.filters.push(Filter::Sharpen { amount: 0.25 });
+        webcam.filters.push(Filter::ColorCorrection {
+            brightness: 0.0,
+            contrast: 1.05,
+            saturation: 1.1,
+            gamma: 1.0,
+            hue_shift: 0.0,
+            opacity: 1.0,
+        });
+    }
 
-    // --------------------------------------------------------------- scene two
-    let mut gameplay = Scene::new("Gameplay").with_background(Color::BLACK);
-    gameplay.add(SceneItem::new("g_bg", "bg", Transform::default()));
-    gameplay.add(SceneItem::new(
-        "g_display",
-        "display",
-        Transform {
-            bounds: Bounds::Fill,
-            ..Default::default()
-        },
-    ));
-    let mut vignette = SceneItem::new("g_live", "live", Transform::at(40.0, 40.0));
-    vignette.filters.push(Filter::ColorCorrection {
-        brightness: 0.05,
-        contrast: 1.1,
-        saturation: 1.2,
-        gamma: 1.0,
-        hue_shift: 0.0,
-        opacity: 1.0,
-    });
-    gameplay.add(vignette);
-    gameplay.add(SceneItem::new("g_elapsed", "elapsed", {
-        let mut t = Transform::at(1880.0, 40.0);
+    // ----------------------------------------------------------------- scene 1
+    let mut main = Scene::new("Main").with_background(Color::BLACK);
+    main.add(SceneItem::new("m_bg", "backdrop", Transform::default()));
+    main.add(SceneItem::new("m_game", "game", {
+        let mut t = Transform::at(240.0, 170.0);
+        t.scale = Vec2::new(0.95, 0.95);
+        t
+    }));
+    main.add(SceneItem::new("m_cam", "webcam", {
+        let mut t = Transform::at(1430.0, 690.0);
+        t.scale = Vec2::new(0.31, 0.31);
+        t
+    }));
+    main.add(SceneItem::new("m_ticker", "ticker_bar", {
+        let mut t = Transform::at(0.0, 1006.0);
+        t
+    }));
+    main.add(SceneItem::new("m_lower", "lower_third", {
+        let mut t = Transform::at(48.0, 1012.0);
+        t
+    }));
+    main.add(SceneItem::new("m_title", "title", {
+        let mut t = Transform::at(70.0, 60.0);
+        t
+    }));
+    main.add(SceneItem::new("m_sub", "subtitle", {
+        let mut t = Transform::at(74.0, 140.0);
+        t
+    }));
+    main.add(SceneItem::new("m_clock", "clock", {
+        let mut t = Transform::at(1850.0, 60.0);
         t.align = _Align::TopRight;
         t
     }));
+    main.transition = Some("Fade".into());
+    coll.add_scene(main);
+
+    // ----------------------------------------------------------------- scene 2
+    let mut gameplay = Scene::new("Gameplay").with_background(Color::BLACK);
+    gameplay.add(SceneItem::new("g_bg", "backdrop", Transform::default()));
+    gameplay.add(SceneItem::new("g_game", "game", Transform::default()));
+    gameplay.add(SceneItem::new("g_cam", "webcam", {
+        let mut t = Transform::at(1560.0, 760.0);
+        t.scale = Vec2::new(0.24, 0.24);
+        t
+    }));
+    gameplay.transition = Some("Slide".into());
     coll.add_scene(gameplay);
 
-    // ------------------------------------------------------------- scene three
-    let mut soon = Scene::new("Starting Soon").with_background(INK);
-    soon.add(SceneItem::new("b_bg", "bg", Transform::default()));
-    let mut logo = SceneItem::new("b_watermark", "watermark", {
-        let mut t = Transform::at(960.0, 380.0);
-        t.align = _Align::Center;
-        t.scale = Vec2::new(0.5, 0.5);
-        t
-    });
-    logo = logo.with_opacity(0.9);
-    soon.add(logo);
-    soon.add(SceneItem::new("b_title", "title", {
-        let mut t = Transform::at(960.0, 600.0);
+    // ----------------------------------------------------------------- scene 3
+    let mut soon = Scene::new("Starting Soon").with_background(Color::rgb(10, 12, 22));
+    soon.add(SceneItem::new("s_bg", "backdrop", Transform::default()));
+    soon.add(SceneItem::new("s_title", "title", {
+        let mut t = Transform::at(960.0, 430.0);
         t.align = _Align::TopCenter;
         t
     }));
-    soon.add(SceneItem::new("b_tagline", "tagline", {
-        let mut t = Transform::at(960.0, 680.0);
+    soon.add(SceneItem::new("s_sub", "subtitle", {
+        let mut t = Transform::at(960.0, 560.0);
         t.align = _Align::TopCenter;
         t
     }));
-    soon.add(SceneItem::new("b_clock", "clock", {
-        let mut t = Transform::at(960.0, 780.0);
+    soon.add(SceneItem::new("s_clock", "clock", {
+        let mut t = Transform::at(960.0, 660.0);
         t.align = _Align::TopCenter;
+        t.scale = Vec2::new(1.6, 1.6);
         t
     }));
+    soon.transition = Some("Fade".into());
     coll.add_scene(soon);
 
-    coll.active_scene = "Studio".into();
+    coll.transitions = vec![
+        Transition::fade(500),
+        Transition::cut(),
+        Transition::new(
+            "Slide",
+            TransitionKind::Slide {
+                direction: Direction::Left,
+            },
+            400,
+        ),
+        Transition::new(
+            "Wipe",
+            TransitionKind::Wipe {
+                direction: Direction::Right,
+                softness: 0.06,
+            },
+            350,
+        ),
+    ];
+    coll.active_scene = "Main".into();
     coll
 }
+
 
 /// A profile that matches the demo collection.
 pub fn demo_profile() -> Profile {
@@ -379,6 +330,45 @@ pub fn register_fallback_providers(compositor: &mut Compositor, coll: &SceneColl
             }
         }
     }
+}
+
+/// The same demo, scaled to a smaller canvas.
+///
+/// Phones and emulators cannot afford to composite 1080p every frame, so the
+/// Android app runs the identical scene graph at half resolution: every
+/// transform, gradient and text size is multiplied by `k`.
+pub fn scaled_collection(mut coll: SceneCollection, k: f32) -> SceneCollection {
+    coll.canvas.width = ((coll.canvas.width as f32 * k) as u32).max(2);
+    coll.canvas.height = ((coll.canvas.height as f32 * k) as u32).max(2);
+    for source in &mut coll.sources {
+        match &mut source.kind {
+            SourceKind::Gradient { width, height, .. } => {
+                *width = ((*width as f32 * k) as u32).max(1);
+                *height = ((*height as f32 * k) as u32).max(1);
+            }
+            SourceKind::Text { style, .. } => {
+                style.size *= k;
+            }
+            _ => {}
+        }
+    }
+    for scene in &mut coll.scenes {
+        for item in &mut scene.items {
+            item.transform.pos.x *= k;
+            item.transform.pos.y *= k;
+            item.transform.crop.left *= k;
+            item.transform.crop.right *= k;
+            item.transform.crop.top *= k;
+            item.transform.crop.bottom *= k;
+        }
+    }
+    coll
+}
+
+/// The collection the Android app opens: a 960x540 canvas with the same
+/// scenes, sources, filters and audio layout as the desktop demo.
+pub fn mobile_collection() -> SceneCollection {
+    scaled_collection(demo_collection(), 0.5)
 }
 
 /// Make a text source with a solid background box, used by overlays.
@@ -432,7 +422,7 @@ mod tests {
     fn demo_has_three_scenes() {
         let coll = demo_collection();
         assert_eq!(coll.scenes.len(), 3);
-        assert_eq!(coll.active_scene, "Studio");
+        assert_eq!(coll.active_scene, "Main");
     }
 
     #[test]
