@@ -1,11 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="rrs_ink">#0B1020</color>
-    <color name="rrs_panel">#151A2C</color>
-    <color name="rrs_panel_alt">#1E2438</color>
-    <color name="rrs_accent">#FF7A1A</color>
-    <color name="rrs_cyan">#56D6FF</color>
-    <color name="rrs_text">#E6EAF5</color>
-    <color name="rrs_muted">#96A0B4</color>
-    <color name="rrs_live">#FF5A5A</color>
+    <!-- OBS "Yami" palette, kept in sync with crates/rrs-desktop/src/theme.rs -->
+    <color name="yami_window">#1D1F26</color>
+    <color name="yami_base">#272A33</color>
+    <color name="yami_preview">#13141A</color>
+    <color name="yami_dock">#23262E</color>
+    <color name="yami_header">#323540</color>
+    <color name="yami_input">#2C2F39</color>
+    <color name="yami_grey2">#4E5566</color>
+    <color name="yami_grey4">#3C404D</color>
+    <color name="yami_primary">#284CB8</color>
+    <color name="yami_text">#FFFFFF</color>
+    <color name="yami_muted">#969696</color>
+    <color name="yami_red">#E85E75</color>
+    <color name="yami_green">#59D966</color>
+    <color name="yami_yellow">#EABC48</color>
+    <color name="yami_teal">#3DBEF5</color>
+
+    <!-- legacy names still referenced by the theme -->
+    <color name="rrs_ink">#1D1F26</color>
+    <color name="rrs_panel">#23262E</color>
+    <color name="rrs_panel_alt">#2C2F39</color>
+    <color name="rrs_accent">#284CB8</color>
+    <color name="rrs_cyan">#3DBEF5</color>
+    <color name="rrs_text">#FFFFFF</color>
+    <color name="rrs_muted">#969696</color>
+    <color name="rrs_live">#E85E75</color>
 </resources>

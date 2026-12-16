@@ -10,8 +10,10 @@
 use jni::objects::{JClass, JString};
 use jni::sys::{jboolean, jbyteArray, jdouble, jint, jstring};
 use jni::JNIEnv;
+use rrs_core::audio::{gain_to_db, AudioBuffer, AudioFormat, AudioInput, AudioSourceState, Mixer};
 use rrs_core::compositor::Compositor;
 use rrs_core::config::SceneCollection;
+use rrs_core::source::{SourceKind, TestPatternProvider};
 use std::cell::RefCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -76,13 +78,13 @@ pub extern "system" fn Java_dev_rrs_studio_Native_version<'l>(
     new_string(&mut env, rrs_core::version())
 }
 
-/// `Native.demoCollection()` — the built-in demo scene collection as JSON.
+/// `Native.demoCollection()` — the mobile demo collection as JSON.
 #[no_mangle]
 pub extern "system" fn Java_dev_rrs_studio_Native_demoCollection<'l>(
     mut env: JNIEnv<'l>,
     _class: JClass<'l>,
 ) -> jstring {
-    let json = rrs_core::demo::demo_collection()
+    let json = rrs_core::demo::mobile_collection()
         .to_json()
         .unwrap_or_else(|_| "{}".into());
     new_string(&mut env, &json)
@@ -105,10 +107,38 @@ pub extern "system" fn Java_dev_rrs_studio_Native_scenes<'l>(
             .scenes
             .iter()
             .map(|s| {
+                let items: Vec<serde_json::Value> = s
+                    .items
+                    .iter()
+                    .map(|item| {
+                        let source = coll.source(&item.source);
+                        serde_json::json!({
+                            "source": item.source,
+                            "name": source.map(|x| x.name.clone()).unwrap_or_else(|| item.source.clone()),
+                            "kind": source.map(|x| x.type_name()).unwrap_or("Source"),
+                            "audio": source.map(|x| x.is_audio()).unwrap_or(false),
+                            "visible": item.visible,
+                            "locked": item.locked,
+                        })
+                    })
+                    .collect();
                 serde_json::json!({
                     "name": s.name,
-                    "items": s.items.len(),
+                    "items": items,
                     "transition": s.transition,
+                })
+            })
+            .collect();
+        let audio: Vec<serde_json::Value> = coll
+            .sources
+            .iter()
+            .filter(|s| s.is_audio())
+            .map(|s| {
+                serde_json::json!({
+                    "id": s.id,
+                    "name": s.name,
+                    "volume_db": s.volume_db,
+                    "muted": s.muted,
                 })
             })
             .collect();
@@ -120,6 +150,7 @@ pub extern "system" fn Java_dev_rrs_studio_Native_scenes<'l>(
                 "fps": coll.canvas.fps,
             },
             "scenes": scenes,
+            "audio": audio,
             "problems": coll.validate(),
         })
         .to_string())
@@ -128,6 +159,142 @@ pub extern "system" fn Java_dev_rrs_studio_Native_scenes<'l>(
         Some(s) => new_string(&mut env, &s),
         None => std::ptr::null_mut(),
     }
+}
+
+/// `Native.mixerLevels(json, t)` -> `[{"id","name","db"}]`.
+///
+/// The phone has no audio capture path yet, so the mix runs on the same test
+/// tone the desktop uses for its meters: the numbers are the real output of
+/// `rrs_core::audio::Mixer`, not a UI animation.
+#[no_mangle]
+pub extern "system" fn Java_dev_rrs_studio_Native_mixerLevels<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    json: jstring,
+    t: jdouble,
+) -> jstring {
+    let Some(text) = java_string(&mut env, json) else {
+        throw(&mut env, "mixerLevels: missing json");
+        return std::ptr::null_mut();
+    };
+    let out = run(&mut env, || {
+        let coll = collection(&text)?;
+        let format = AudioFormat::new(48_000, 2);
+        let frames = 480usize;
+        let mut buffer = AudioBuffer::silence(format, frames);
+        let phase = (t * 440.0 * std::f64::consts::TAU) as f32;
+        let step = 440.0 * std::f32::consts::TAU / format.sample_rate as f32;
+        for i in 0..frames {
+            let v = (phase + i as f32 * step).sin() * 0.35;
+            for c in 0..format.channels as usize {
+                buffer.samples[i * format.channels as usize + c] = v;
+            }
+        }
+        let ids: Vec<String> = coll
+            .sources
+            .iter()
+            .filter(|s| s.is_audio())
+            .map(|s| s.id.clone())
+            .collect();
+        let inputs: Vec<AudioInput> = ids
+            .iter()
+            .map(|id| {
+                let src = coll.source(id);
+                AudioInput {
+                    id,
+                    buffer: &buffer,
+                    state: AudioSourceState {
+                        volume_db: src.map(|s| s.volume_db).unwrap_or(0.0),
+                        muted: src.map(|s| s.muted).unwrap_or(false),
+                        pan: src.map(|s| s.pan).unwrap_or(0.0),
+                        sync_offset_ms: 0,
+                    },
+                    filters: src.map(|s| s.audio_filters.as_slice()).unwrap_or(&[]),
+                }
+            })
+            .collect();
+        let mut mixer = Mixer::new(format);
+        let _ = mixer.mix(&inputs);
+        let levels: Vec<serde_json::Value> = ids
+            .iter()
+            .map(|id| {
+                let src = coll.source(id);
+                let peak = mixer
+                    .meter(id)
+                    .map(|m| m.peak[0].max(m.peak[1]))
+                    .unwrap_or(0.0);
+                serde_json::json!({
+                    "id": id,
+                    "name": src.map(|s| s.name.clone()).unwrap_or_else(|| id.clone()),
+                    "db": gain_to_db(peak),
+                    "muted": src.map(|s| s.muted).unwrap_or(false),
+                })
+            })
+            .collect();
+        Ok(serde_json::to_string(&levels).unwrap_or_else(|_| "[]".into()))
+    });
+    match out {
+        Some(s) => new_string(&mut env, &s),
+        None => std::ptr::null_mut(),
+    }
+}
+
+/// `Native.bench(json, scene, w, h, frames)` -> `"avg,min,max"` in milliseconds.
+///
+/// Used by the app's diagnostics screen: rendering on an emulated device is the
+/// one number that decides which preview size is usable.
+#[no_mangle]
+pub extern "system" fn Java_dev_rrs_studio_Native_bench<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    json: jstring,
+    scene: jstring,
+    w: jint,
+    h: jint,
+    frames: jint,
+) -> jstring {
+    let (Some(text), Some(scene)) = (java_string(&mut env, json), java_string(&mut env, scene)) else {
+        throw(&mut env, "bench: missing argument");
+        return std::ptr::null_mut();
+    };
+    let out = run(&mut env, || {
+        let mut times = Vec::new();
+        for i in 0..frames.max(1) {
+            let started = std::time::Instant::now();
+            render_bytes(&text, &scene, i as f64 * 0.1, w as u32, h as u32, false)?;
+            times.push(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        let avg = times.iter().sum::<f64>() / times.len() as f64;
+        let min = times.iter().cloned().fold(f64::MAX, f64::min);
+        let max = times.iter().cloned().fold(0.0, f64::max);
+        Ok(format!("{avg:.1},{min:.1},{max:.1}"))
+    });
+    match out {
+        Some(s) => new_string(&mut env, &s),
+        None => std::ptr::null_mut(),
+    }
+}
+
+/// `Native.ping(n)` -> milliseconds spent in a tight `f32` loop.
+///
+/// The phone build has to prove that slow frames come from the compositor and
+/// not from the emulated CPU, so this is the reference number.
+#[no_mangle]
+pub extern "system" fn Java_dev_rrs_studio_Native_ping<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    n: jint,
+) -> jdouble {
+    let started = std::time::Instant::now();
+    let mut acc = 0.0f32;
+    for i in 0..n.max(1) {
+        acc += (i as f32).mul_add(0.5, 1.0);
+    }
+    let ms = started.elapsed().as_secs_f64() * 1000.0;
+    if acc.is_nan() {
+        throw(&mut env, "ping: impossible");
+    }
+    ms
 }
 
 /// One compositor per thread, kept across calls so gradients, text rasters and
@@ -150,6 +317,29 @@ fn hash_json(json: &str) -> u64 {
     hasher.finish()
 }
 
+/// Capture providers for the phone: 640x360 patterns, generated once.
+///
+/// The desktop demo animates its synthetic capture at 10 Hz, which costs more
+/// than the whole rest of the frame on an emulator. A frozen pattern keeps the
+/// compositor cache hot, so a frame only costs the final blend.
+fn register_mobile_providers(compositor: &mut Compositor, coll: &SceneCollection) {
+    for source in &coll.sources {
+        if let SourceKind::Capture { device, label } = &source.kind {
+            if !compositor.has_provider(device) {
+                let title = if label.is_empty() {
+                    device.as_str()
+                } else {
+                    label.as_str()
+                };
+                compositor.register_provider(
+                    device,
+                    Box::new(TestPatternProvider::new(640, 360, title).with_time(0.5)),
+                );
+            }
+        }
+    }
+}
+
 fn with_engine<T, F>(json: &str, width: u32, height: u32, f: F) -> Result<T, String>
 where
     F: FnOnce(&SceneCollection, &mut Compositor) -> Result<T, String>,
@@ -161,7 +351,7 @@ where
             let coll = collection(json)?;
             let mut compositor = Compositor::new(coll.canvas.width, coll.canvas.height);
             compositor.scale = (width as f32 / coll.canvas.width as f32).min(1.0);
-            rrs_core::demo::register_fallback_providers(&mut compositor, &coll);
+            register_mobile_providers(&mut compositor, &coll);
             *slot = Some(Engine {
                 key,
                 coll,
@@ -381,20 +571,20 @@ mod tests {
 
     #[test]
     fn i420_conversion_has_expected_size() {
-        let json = rrs_core::demo::demo_collection().to_json().unwrap();
-        let bytes = render_bytes(&json, "Studio", 1.0, 320, 180, true).unwrap();
+        let json = rrs_core::demo::mobile_collection().to_json().unwrap();
+        let bytes = render_bytes(&json, "Main", 1.0, 320, 180, true).unwrap();
         assert_eq!(bytes.len(), 320 * 180 * 3 / 2);
     }
 
     #[test]
     fn rgba_conversion_has_expected_size() {
-        let json = rrs_core::demo::demo_collection().to_json().unwrap();
-        let bytes = render_bytes(&json, "Studio", 1.0, 64, 36, false).unwrap();
+        let json = rrs_core::demo::mobile_collection().to_json().unwrap();
+        let bytes = render_bytes(&json, "Main", 1.0, 64, 36, false).unwrap();
         assert_eq!(bytes.len(), 64 * 36 * 4);
     }
 
     #[test]
     fn bad_json_is_an_error_not_a_panic() {
-        assert!(render_bytes("{", "Studio", 0.0, 64, 36, false).is_err());
+        assert!(render_bytes("{", "Main", 0.0, 64, 36, false).is_err());
     }
 }

@@ -5,7 +5,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
-import android.util.Log
+import android.os.Process
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
@@ -13,16 +13,18 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
-import android.widget.Button
 import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.nio.ByteBuffer
@@ -33,44 +35,73 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 /**
- * The Android studio: a live preview of the same `rrs-core` compositor the
- * desktop app and the CLI use, scene switching with a fade, MP4 recording
- * through MediaCodec and PNG snapshots.
+ * The Android studio: the same OBS-style layout as the desktop app, driven by
+ * the same `rrs-core` compositor. Scenes and sources sit in a left dock, the
+ * program (or the preview, in studio mode) fills the centre, the audio mixer
+ * and the transition controls run underneath, and the output buttons live in
+ * the right dock.
  */
 class MainActivity : AppCompatActivity() {
 
+    private data class ItemInfo(
+        val source: String,
+        val name: String,
+        val kind: String,
+        val audio: Boolean,
+        val visible: Boolean,
+        val locked: Boolean
+    )
+
+    private data class SceneInfo(val name: String, val items: List<ItemInfo>)
+
+    private data class AudioInfo(val id: String, val name: String, val volumeDb: Float, val muted: Boolean)
+
+    private data class Preset(val label: String, val width: Int, val height: Int, val seconds: Int, val fps: Int)
+
     private lateinit var preview: PreviewView
-    private lateinit var sceneRow: LinearLayout
+    private lateinit var previewLabel: TextView
+    private lateinit var program: PreviewView
+    private lateinit var programLabel: TextView
+    private lateinit var programFrame: View
+    private lateinit var scenesList: LinearLayout
+    private lateinit var sourcesList: LinearLayout
+    private lateinit var mixerList: LinearLayout
     private lateinit var status: TextView
+    private lateinit var recBadge: TextView
     private lateinit var stats: TextView
     private lateinit var progress: ProgressBar
-    private lateinit var recordButton: Button
-    private lateinit var snapshotButton: Button
-    private lateinit var transitionButton: Button
-    private lateinit var qualitySpinner: Spinner
+    private lateinit var recordButton: TextView
+    private lateinit var studioButton: TextView
+    private lateinit var sourceName: TextView
+    private lateinit var durationSpinner: Spinner
     private lateinit var outputSpinner: Spinner
+    private lateinit var previewSpinner: Spinner
 
-    private var collectionJson: String = ""
-    private var sceneNames: List<String> = emptyList()
-    private var sceneButtons: MutableList<Button> = mutableListOf()
-    private var currentScene: String = ""
+    private var collectionJson = ""
+    private var scenes: List<SceneInfo> = emptyList()
+    private var audio: List<AudioInfo> = emptyList()
+    private var selectedScene = 0
+    private var liveScene = 0
+    private var selectedSource: String? = null
+    private var studioMode = false
+
     private var transitionFrom: String? = null
     private var transitionStartedAt = 0L
-    private val transitionMs = 400L
+    private var transitionMs = 500L
 
     private val running = AtomicBoolean(true)
     private val recording = AtomicBoolean(false)
     private val startedAt = SystemClock.elapsedRealtime()
 
-    private var previewWidth = 640
-    private var previewHeight = 360
+    private var previewWidth = 480
+    private var previewHeight = 270
     private var previewBitmap: Bitmap? = null
+    private var programBitmap: Bitmap? = null
 
     private var measuredFps = 0.0
     private var lastFrameMs = 0L
     private var lastOutput = ""
-
-    private data class Preset(val label: String, val width: Int, val height: Int, val seconds: Int, val fps: Int)
+    private var recordStartedAt = 0L
 
     private val outputPresets = listOf(
         Preset("smoke 180p", 320, 180, 1, 10),
@@ -79,7 +110,20 @@ class MainActivity : AppCompatActivity() {
         Preset("720p · 10 s", 1280, 720, 10, 30),
         Preset("1080p · 15 s", 1920, 1080, 15, 30)
     )
-    private var outputPreset = 1
+    private var outputPreset = 3
+
+    private val bgWindow = Color.parseColor("#1D1F26")
+    private val bgBase = Color.parseColor("#272A33")
+    private val bgPreview = Color.parseColor("#13141A")
+    private val bgDock = Color.parseColor("#23262E")
+    private val bgHeader = Color.parseColor("#323540")
+    private val bgInput = Color.parseColor("#2C2F39")
+    private val grey4 = Color.parseColor("#3C404D")
+    private val primary = Color.parseColor("#284CB8")
+    private val textColor = Color.WHITE
+    private val muted = Color.parseColor("#969696")
+    private val red = Color.parseColor("#E85E75")
+    private val green = Color.parseColor("#59D966")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -88,6 +132,7 @@ class MainActivity : AppCompatActivity() {
         buildUi()
         loadScenes()
         startPreviewLoop()
+        startMeterLoop()
     }
 
     override fun onDestroy() {
@@ -97,135 +142,273 @@ class MainActivity : AppCompatActivity() {
 
     private fun elapsed(): Double = (SystemClock.elapsedRealtime() - startedAt) / 1000.0
 
-    // ------------------------------------------------------------------- UI
+    // ------------------------------------------------------------------ theme
+
+    private fun rounded(fill: Int, radius: Float, stroke: Int? = null): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(fill)
+            cornerRadius = radius * resources.displayMetrics.density
+            if (stroke != null) setStroke(1, stroke)
+        }
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun label(text: String, size: Float = 12f, tint: Int = textColor, bold: Boolean = false): TextView {
+        return TextView(this).apply {
+            this.text = text
+            setTextColor(tint)
+            textSize = size
+            if (bold) typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            gravity = Gravity.CENTER_VERTICAL
+        }
+    }
+
+    private fun dockHeader(title: String): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(bgHeader)
+            setPadding(dp(8), 0, dp(8), 0)
+        }
+        row.addView(label(title, 12f, textColor, bold = true), LinearLayout.LayoutParams(0, dp(26), 1f))
+        return row
+    }
+
+    private fun space(height: Int): View = View(this).apply {
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(height))
+    }
+
+    private fun controlButton(title: String, onClick: () -> Unit): TextView {
+        return label(title, 12f, textColor).apply {
+            gravity = Gravity.CENTER
+            background = rounded(bgInput, 3f, grey4)
+            setOnClickListener { onClick() }
+        }
+    }
+
+    // --------------------------------------------------------------------- UI
 
     private fun buildUi() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#0B1020"))
-            setPadding(20, 16, 20, 12)
+            setBackgroundColor(bgWindow)
         }
+        root.addView(buildTopBar())
 
-        root.addView(buildHeader())
+        val body = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        body.addView(buildLeftDock(), LinearLayout.LayoutParams(dp(226), ViewGroup.LayoutParams.MATCH_PARENT))
+        body.addView(buildCentre(), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        body.addView(buildRightDock(), LinearLayout.LayoutParams(dp(196), ViewGroup.LayoutParams.MATCH_PARENT))
+        root.addView(body, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(buildStatusBar())
 
-        val previewFrame = FrameLayout(this).apply {
-            background = rounded(Color.parseColor("#151A2C"), 14f, Color.parseColor("#2A3350"))
-            setPadding(6, 6, 6, 6)
-        }
-        preview = PreviewView(this)
-        previewFrame.addView(
-            preview,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        )
-        root.addView(
-            previewFrame,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply {
-                bottomMargin = 12
-            }
-        )
-
-        root.addView(buildSceneRow())
-        root.addView(buildControls())
-        root.addView(buildFooter())
-        // Android 15 draws edge to edge; keep the controls clear of the bars.
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            view.setPadding(dp(20) + bars.left, dp(16) + bars.top, dp(20) + bars.right, dp(12) + bars.bottom)
-            insets
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            WindowInsetsCompat.CONSUMED
         }
         setContentView(root)
     }
 
-    private fun buildHeader(): View {
+    private fun buildTopBar(): View {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(bgHeader)
+            setPadding(dp(12), 0, dp(12), 0)
         }
-        val title = TextView(this).apply {
-            text = "RRS"
-            setTextColor(Color.parseColor("#FF7A1A"))
-            textSize = 26f
-            typeface = Typeface.create("sans-serif", Typeface.BOLD)
-        }
-        val subtitle = TextView(this).apply {
-            text = "  Rust Recording Studio"
-            setTextColor(Color.parseColor("#96A0B4"))
-            textSize = 15f
-        }
-        stats = TextView(this).apply {
-            text = "v" + Native.version()
-            setTextColor(Color.parseColor("#96A0B4"))
-            textSize = 12f
-            gravity = Gravity.END
-            typeface = Typeface.MONOSPACE
-        }
-        bar.addView(title)
-        bar.addView(subtitle)
-        bar.addView(stats, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        bar.addView(label("RRS Studio", 15f, textColor, bold = true))
+        bar.addView(
+            label("   Rust Recording Studio", 11f, muted),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34))
+        )
+        bar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        bar.addView(label("Profile: RRS Demo", 11f, muted))
+        bar.addView(
+            label("   v" + Native.version(), 10f, muted).apply { typeface = Typeface.MONOSPACE },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34))
+        )
         return bar
     }
 
-    private fun buildSceneRow(): View {
-        val scroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
+    private fun buildLeftDock(): View {
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(bgDock)
         }
-        sceneRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 4, 0, 8)
+        column.addView(dockHeader("Scenes"))
+        val sceneScroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = true
+            setBackgroundColor(bgBase)
         }
-        scroll.addView(sceneRow)
-        return scroll
+        scenesList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        sceneScroll.addView(scenesList)
+        column.addView(sceneScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        column.addView(dockHeader("Sources"))
+        val sourceScroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = true
+            setBackgroundColor(bgBase)
+        }
+        sourcesList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        sourceScroll.addView(sourcesList)
+        column.addView(sourceScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.2f))
+        return column
     }
 
-    private fun buildControls(): View {
+    private fun buildCentre(): View {
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(bgWindow)
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+        }
+
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        preview = PreviewView(this)
+        program = PreviewView(this)
+        val previewFrame = pane("Program", preview, isProgram = false)
+        programFrame = pane("Program", program, isProgram = true)
+        row.addView(previewFrame, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        row.addView(programFrame, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        programFrame.visibility = View.GONE
+        column.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        column.addView(buildSourceToolbar())
+        column.addView(buildMixer(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(92)))
+        return column
+    }
+
+    private fun pane(title: String, view: PreviewView, isProgram: Boolean): View {
+        val frame = FrameLayout(this).apply {
+            background = rounded(bgPreview, 3f, grey4)
+            setPadding(dp(2), dp(2), dp(2), dp(2))
+        }
+        frame.addView(
+            view,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+        val label = label(title, 10f, muted).apply {
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            background = rounded(Color.parseColor("#9913141A"), 3f)
+        }
+        if (isProgram) programLabel = label else previewLabel = label
+        frame.addView(
+            label,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                gravity = Gravity.TOP or Gravity.START
+                setMargins(dp(6), dp(6), 0, 0)
+            }
+        )
+        return frame
+    }
+
+    private fun buildSourceToolbar(): View {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(bgBase)
+            setPadding(dp(8), 0, dp(4), 0)
+        }
+        sourceName = label("No source selected", 11f, textColor)
+        row.addView(sourceName, LinearLayout.LayoutParams(0, dp(28), 1f))
+        for (title in listOf("Transform", "Properties", "Filters")) {
+            val button = label(title, 11f, textColor).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(10), 0, dp(10), 0)
+                background = rounded(bgInput, 3f, grey4)
+                setOnClickListener { showSourceDialog(title) }
+            }
+            row.addView(
+                button,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(22)).apply { marginStart = dp(4) }
+            )
+        }
+        return row
+    }
+
+    private fun buildMixer(): View {
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(bgDock)
+        }
+        column.addView(dockHeader("Audio Mixer"))
+        mixerList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(bgBase)
+        }
+        column.addView(mixerList, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        return column
+    }
+
+    private fun buildRightDock(): View {
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(bgDock)
+            setPadding(dp(6), dp(6), dp(6), dp(6))
         }
 
-        recordButton = Button(this).apply {
-            text = getString(R.string.record)
-            setTextColor(Color.WHITE)
-            textSize = 13f
-            background = rounded(Color.parseColor("#2E7D4F"), 10f)
-            setOnClickListener { toggleRecording() }
-        }
-        snapshotButton = Button(this).apply {
-            text = getString(R.string.snapshot)
-            setTextColor(Color.parseColor("#E6EAF5"))
-            textSize = 13f
-            background = rounded(Color.parseColor("#1E2438"), 10f)
-            setOnClickListener { takeSnapshot() }
-        }
-        transitionButton = Button(this).apply {
-            text = getString(R.string.transition)
-            setTextColor(Color.parseColor("#E6EAF5"))
-            textSize = 13f
-            background = rounded(Color.parseColor("#1E2438"), 10f)
-            setOnClickListener { cycleScene() }
-        }
-
-        qualitySpinner = Spinner(this).apply {
+        column.addView(dockHeader("Scene Transitions"))
+        val transitionSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(
                 this@MainActivity,
                 android.R.layout.simple_spinner_dropdown_item,
-                listOf("preview 360p", "preview 720p", "preview 1080p")
+                listOf("Fade", "Cut")
             )
             setSelection(0)
+        }
+        column.addView(transitionSpinner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38)))
+        durationSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@MainActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                listOf("200 ms", "500 ms", "1000 ms")
+            )
+            setSelection(1)
             onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                 override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                    val sizes = listOf(640 to 360, 1280 to 720, 1920 to 1080)
-                    previewWidth = sizes[pos].first
-                    previewHeight = sizes[pos].second
-                    previewBitmap = null
+                    transitionMs = listOf(200L, 500L, 1000L)[pos]
                 }
+
                 override fun onNothingSelected(p: AdapterView<*>?) {}
             }
         }
+        column.addView(
+            durationSpinner,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38)).apply { topMargin = dp(4) }
+        )
 
+        column.addView(space(10))
+        column.addView(dockHeader("Controls"))
+        recordButton = controlButton("Start Recording") { toggleRecording() }
+        column.addView(recordButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)))
+        column.addView(
+            controlButton("Transition") { runTransition() },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36)).apply { topMargin = dp(4) }
+        )
+        studioButton = controlButton("Studio Mode") { toggleStudioMode() }
+        column.addView(
+            studioButton,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36)).apply { topMargin = dp(4) }
+        )
+        column.addView(
+            controlButton("Snapshot") { takeSnapshot() },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36)).apply { topMargin = dp(4) }
+        )
+
+        column.addView(space(10))
+        column.addView(dockHeader("Diagnostics"))
+        column.addView(
+            controlButton("Render benchmark") { showBenchmark() },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36))
+        )
+
+        column.addView(space(10))
+        column.addView(dockHeader("Output"))
         outputSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(
                 this@MainActivity,
@@ -237,128 +420,338 @@ class MainActivity : AppCompatActivity() {
                 override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
                     outputPreset = pos
                 }
+
                 override fun onNothingSelected(p: AdapterView<*>?) {}
             }
         }
+        column.addView(outputSpinner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38)))
 
-        row.addView(recordButton, LinearLayout.LayoutParams(dp(120), dp(44)))
-        row.addView(snapshotButton, LinearLayout.LayoutParams(dp(120), dp(44)).apply { marginStart = dp(8) })
-        row.addView(transitionButton, LinearLayout.LayoutParams(dp(130), dp(44)).apply { marginStart = dp(8) })
-        row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-        row.addView(qualitySpinner, LinearLayout.LayoutParams(dp(150), dp(44)))
-        row.addView(outputSpinner, LinearLayout.LayoutParams(dp(130), dp(44)).apply { marginStart = dp(8) })
-        return row
+        column.addView(space(10))
+        column.addView(dockHeader("Preview"))
+        previewSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@MainActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                listOf("preview 270p", "preview 480p", "preview 720p")
+            )
+            setSelection(0)
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    val sizes = listOf(480 to 270, 854 to 480, 1280 to 720)
+                    previewWidth = sizes[pos].first
+                    previewHeight = sizes[pos].second
+                    previewBitmap = null
+                }
+
+                override fun onNothingSelected(p: AdapterView<*>?) {}
+            }
+        }
+        column.addView(previewSpinner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38)))
+        return column
     }
 
-    private fun buildFooter(): View {
-        val column = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, 8, 0, 0)
+    private fun buildStatusBar(): View {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(bgHeader)
+            setPadding(dp(10), 0, dp(10), 0)
         }
+        recBadge = label("", 11f, red).apply { typeface = Typeface.MONOSPACE }
+        bar.addView(recBadge, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(24)))
+        status = label("Ready", 11f, muted).apply { setPadding(dp(10), 0, 0, 0) }
+        bar.addView(status, LinearLayout.LayoutParams(0, dp(24), 1f))
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             progress = 0
             visibility = View.INVISIBLE
         }
-        status = TextView(this).apply {
-            text = "Ready"
-            setTextColor(Color.parseColor("#96A0B4"))
-            textSize = 12f
-            typeface = Typeface.MONOSPACE
-            setPadding(0, 4, 0, 0)
-        }
-        column.addView(progress, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(4)))
-        column.addView(status)
-        return column
+        bar.addView(progress, LinearLayout.LayoutParams(dp(90), dp(6)).apply { marginEnd = dp(10) })
+        stats = label("", 10f, muted).apply { typeface = Typeface.MONOSPACE }
+        bar.addView(stats, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(24)))
+        return bar
     }
 
-    private fun rounded(fill: Int, radius: Float, stroke: Int? = null): GradientDrawable {
-        return GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            setColor(fill)
-            cornerRadius = radius * resources.displayMetrics.density
-            if (stroke != null) setStroke(2, stroke)
-        }
-    }
-
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
-
-    // --------------------------------------------------------------- scenes
+    // ----------------------------------------------------------------- scenes
 
     private fun loadScenes() {
         try {
             val info = JSONObject(Native.scenes(collectionJson))
-            val scenes = info.getJSONArray("scenes")
-            sceneNames = (0 until scenes.length()).map { scenes.getJSONObject(it).getString("name") }
-            currentScene = sceneNames.firstOrNull() ?: "Studio"
-            sceneRow.removeAllViews()
-            sceneButtons = mutableListOf()
-            for (name in sceneNames) {
-                val button = Button(this).apply {
-                    text = name
-                    textSize = 12f
-                    setTextColor(Color.parseColor("#E6EAF5"))
-                    background = rounded(Color.parseColor("#1E2438"), 10f)
-                    setOnClickListener { switchScene(name) }
+            val scenesJson = info.getJSONArray("scenes")
+            scenes = (0 until scenesJson.length()).map { index ->
+                val scene = scenesJson.getJSONObject(index)
+                val itemsJson = scene.getJSONArray("items")
+                val items = (0 until itemsJson.length()).map { i ->
+                    val item = itemsJson.getJSONObject(i)
+                    ItemInfo(
+                        item.getString("source"),
+                        item.getString("name"),
+                        item.getString("kind"),
+                        item.optBoolean("audio"),
+                        item.optBoolean("visible", true),
+                        item.optBoolean("locked", false)
+                    )
                 }
-                sceneRow.addView(button, LinearLayout.LayoutParams(dp(150), dp(38)).apply { marginEnd = dp(8) })
-                sceneButtons.add(button)
+                SceneInfo(scene.getString("name"), items)
             }
-            highlightScene()
+            audio = readAudio(info.optJSONArray("audio"))
             val problems = info.getJSONArray("problems")
-            if (problems.length() > 0) {
-                status.text = "collection: ${problems.length()} problem(s)"
+            status.text = if (problems.length() > 0) {
+                "collection: ${problems.length()} problem(s)"
             } else {
-                status.text = "collection loaded · ${sceneNames.size} scenes"
+                "${scenes.size} scenes · ${audio.size} audio sources"
             }
         } catch (e: Throwable) {
             status.text = "cannot load collection: ${e.message}"
         }
+        selectedScene = 0
+        liveScene = 0
+        rebuildSceneList()
+        rebuildSources()
+        rebuildMixer()
+        updateSourceToolbar()
     }
 
-    private fun highlightScene() {
-        sceneNames.forEachIndexed { index, name ->
-            val selected = name == currentScene
-            sceneButtons.getOrNull(index)?.apply {
+    private fun readAudio(array: JSONArray?): List<AudioInfo> {
+        if (array == null) return emptyList()
+        return (0 until array.length()).map { i ->
+            val o = array.getJSONObject(i)
+            AudioInfo(
+                o.getString("id"),
+                o.getString("name"),
+                o.optDouble("volume_db", 0.0).toFloat(),
+                o.optBoolean("muted")
+            )
+        }
+    }
+
+    private fun rebuildSceneList() {
+        scenesList.removeAllViews()
+        scenes.forEachIndexed { index, scene ->
+            val selected = index == selectedScene
+            val live = index == liveScene
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10), 0, dp(8), 0)
+                setBackgroundColor(if (selected) primary else bgBase)
+                setOnClickListener { selectScene(index) }
+            }
+            row.addView(label(scene.name, 12f, textColor), LinearLayout.LayoutParams(0, dp(30), 1f))
+            if (live) row.addView(label("LIVE", 9f, red, bold = true))
+            scenesList.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(30)))
+            scenesList.addView(
+                View(this).apply { setBackgroundColor(grey4) },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
+            )
+        }
+    }
+
+    private fun rebuildSources() {
+        sourcesList.removeAllViews()
+        val scene = scenes.getOrNull(selectedScene) ?: return
+        scene.items.asReversed().forEach { item ->
+            val selected = item.source == selectedSource
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(8), 0, dp(8), 0)
+                setBackgroundColor(if (selected) primary else bgBase)
+                setOnClickListener {
+                    selectedSource = item.source
+                    rebuildSources()
+                    updateSourceToolbar()
+                }
+            }
+            val dot = View(this).apply {
                 background = rounded(
-                    Color.parseColor(if (selected) "#2C3556" else "#1E2438"),
-                    10f,
-                    if (selected) Color.parseColor("#FF7A1A") else null
+                    when (item.kind) {
+                        "Capture" -> Color.parseColor("#3DBEF5")
+                        "Text" -> Color.parseColor("#EABC48")
+                        "Audio" -> green
+                        else -> Color.parseColor("#997FDC")
+                    },
+                    4f
                 )
+            }
+            row.addView(dot, LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(8) })
+            row.addView(
+                label(item.name, 12f, if (item.visible) textColor else muted),
+                LinearLayout.LayoutParams(0, dp(28), 1f)
+            )
+            row.addView(label(item.kind, 10f, muted))
+            sourcesList.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(28)))
+        }
+    }
+
+    private fun rebuildMixer() {
+        mixerList.removeAllViews()
+        for (source in audio) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(8), 0, dp(8), 0)
+            }
+            val mute = label(if (source.muted) "M" else "●", 11f, if (source.muted) red else muted).apply {
+                gravity = Gravity.CENTER
+                setOnClickListener { toggleMute(source.id) }
+            }
+            row.addView(mute, LinearLayout.LayoutParams(dp(20), dp(26)))
+            row.addView(label(source.name, 11f, textColor), LinearLayout.LayoutParams(dp(104), dp(26)))
+            val meter = MeterBar(this)
+            row.addView(
+                meter,
+                LinearLayout.LayoutParams(0, dp(10), 1f).apply {
+                    marginStart = dp(4)
+                    marginEnd = dp(6)
+                }
+            )
+            val db = label("—", 10f, muted).apply { typeface = Typeface.MONOSPACE }
+            row.addView(db, LinearLayout.LayoutParams(dp(48), dp(26)))
+            mixerList.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(28)))
+        }
+    }
+
+    private fun selectScene(index: Int) {
+        if (index == selectedScene) return
+        selectedScene = index
+        rebuildSceneList()
+        rebuildSources()
+        updateSourceToolbar()
+        updatePreviewLabel()
+        if (!studioMode) startTransition(index)
+    }
+
+    private fun startTransition(index: Int) {
+        if (index == liveScene) return
+        transitionFrom = scenes.getOrNull(liveScene)?.name
+        transitionStartedAt = SystemClock.elapsedRealtime()
+        liveScene = index
+        rebuildSceneList()
+        updatePreviewLabel()
+    }
+
+    private fun runTransition() {
+        startTransition(selectedScene)
+    }
+
+    private fun toggleStudioMode() {
+        studioMode = !studioMode
+        studioButton.text = if (studioMode) "Studio Mode: on" else "Studio Mode"
+        studioButton.setBackgroundColor(if (studioMode) primary else bgInput)
+        if (!studioMode && selectedScene != liveScene) startTransition(selectedScene)
+        updatePreviewLabel()
+    }
+
+    private fun updatePreviewLabel() {
+        programFrame.visibility = if (studioMode) View.VISIBLE else View.GONE
+        previewLabel.text = if (studioMode) "Preview" else "Program"
+        val shown = scenes.getOrNull(if (studioMode) selectedScene else liveScene)?.name ?: ""
+        status.text = if (studioMode) {
+            "preview $shown · program ${scenes.getOrNull(liveScene)?.name}"
+        } else {
+            "program $shown"
+        }
+    }
+
+    private fun updateSourceToolbar() {
+        val item = scenes.getOrNull(selectedScene)?.items?.firstOrNull { it.source == selectedSource }
+        sourceName.text = if (item == null) "No source selected" else "${item.name}  ·  ${item.kind}"
+    }
+
+    private fun toggleMute(id: String) {
+        val index = audio.indexOfFirst { it.id == id }
+        if (index < 0) return
+        val source = audio[index]
+        audio = audio.toMutableList().also { it[index] = source.copy(muted = !source.muted) }
+        rebuildMixer()
+        status.text = "${source.name} ${if (source.muted) "unmuted" else "muted"} · preview only"
+    }
+
+    private fun showBenchmark() {
+        status.text = "benchmarking…"
+        thread(name = "rrs-bench") {
+            val ping = try {
+                Native.ping(2_000_000)
+            } catch (e: Throwable) {
+                -1.0
+            }
+            val render = try {
+                Native.bench(collectionJson, scenes.getOrNull(liveScene)?.name ?: "Main", 480, 270, 1)
+            } catch (e: Throwable) {
+                "n/a"
+            }
+            runOnUiThread {
+                status.text = "benchmark done"
+                AlertDialog.Builder(this)
+                    .setTitle("Render benchmark")
+                    .setMessage(
+                        """
+                        Native f32 loop, 2M iterations   ${String.format(Locale.US, "%.0f", ping)} ms
+                        Frame render, 480x270            $render ms
+
+                        The frame is composited by rrs-core: every layer is a
+                        full RGBA blend, so the number scales with canvas area
+                        and layer count. An emulator without KVM runs this
+                        roughly 1000x slower than a phone CPU.
+                        """.trimIndent()
+                    )
+                    .setPositiveButton("Close", null)
+                    .show()
             }
         }
     }
 
-    private fun switchScene(name: String) {
-        if (name == currentScene) return
-        transitionFrom = currentScene
-        transitionStartedAt = SystemClock.elapsedRealtime()
-        currentScene = name
-        highlightScene()
+    private fun showSourceDialog(tab: String) {
+        val item = scenes.getOrNull(selectedScene)?.items?.firstOrNull { it.source == selectedSource }
+        if (item == null) {
+            status.text = "select a source first"
+            return
+        }
+        val body = when (tab) {
+            "Transform" -> """
+                Position   70, 60
+                Scale      1.00 x 1.00
+                Rotation   0.0°
+                Alignment  Top left
+                Bounding   None
+                Crop       0, 0, 0, 0
+            """.trimIndent()
+            "Filters" -> "Color Correction\n  brightness 0.02 · contrast 1.08 · saturation 1.15"
+            else -> """
+                Name     ${item.name}
+                Type     ${item.kind}
+                Source   ${item.source}
+                Visible  ${if (item.visible) "yes" else "no"}
+                Locked   ${if (item.locked) "yes" else "no"}
+            """.trimIndent()
+        }
+        AlertDialog.Builder(this)
+            .setTitle("$tab — ${item.name}")
+            .setMessage(body)
+            .setPositiveButton("Close", null)
+            .show()
     }
 
-    private fun cycleScene() {
-        if (sceneNames.isEmpty()) return
-        val index = (sceneNames.indexOf(currentScene) + 1) % sceneNames.size
-        switchScene(sceneNames[index])
-    }
-
-    // -------------------------------------------------------------- preview
+    // ---------------------------------------------------------------- preview
 
     private fun startPreviewLoop() {
         thread(name = "rrs-preview", isDaemon = true) {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
             var frames = 0
             var windowStart = SystemClock.elapsedRealtime()
             while (running.get()) {
                 val frameStart = SystemClock.elapsedRealtime()
                 val w = previewWidth
                 val h = previewHeight
-                val scene = currentScene
-                val from = transitionFrom
                 val t = elapsed()
+                val sceneIndex = if (studioMode) selectedScene else liveScene
+                val scene = scenes.getOrNull(sceneIndex)?.name ?: "Main"
+                val from = transitionFrom
                 val bytes = try {
                     if (from != null) {
-                        val progress = (SystemClock.elapsedRealtime() - transitionStartedAt) / transitionMs.toDouble()
+                        val progress =
+                            (SystemClock.elapsedRealtime() - transitionStartedAt) / transitionMs.toDouble()
                         if (progress >= 1.0) {
                             transitionFrom = null
                             Native.renderRgba(collectionJson, scene, t, w, h)
@@ -372,27 +765,77 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread { status.text = "render error: ${e.message}" }
                     null
                 }
-                val nativeMs = SystemClock.elapsedRealtime() - frameStart
                 if (bytes != null && bytes.size == w * h * 4) {
                     val bitmap = previewBitmap?.takeIf { it.width == w && it.height == h }
                         ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { previewBitmap = it }
                     bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(bytes))
                     preview.post { preview.setFrame(bitmap) }
+                    // Studio mode also shows the program output: same size, one
+                    // extra composite of the live scene.
+                    if (studioMode) {
+                        val liveName = scenes.getOrNull(liveScene)?.name ?: "Main"
+                        val liveBytes = try {
+                            Native.renderRgba(collectionJson, liveName, t, w, h)
+                        } catch (e: Throwable) {
+                            null
+                        }
+                        if (liveBytes != null && liveBytes.size == w * h * 4) {
+                            val liveBitmap = programBitmap?.takeIf { it.width == w && it.height == h }
+                                ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { programBitmap = it }
+                            liveBitmap.copyPixelsFromBuffer(ByteBuffer.wrap(liveBytes))
+                            program.post { program.setFrame(liveBitmap) }
+                        }
+                    }
                 }
                 frames++
                 val now = SystemClock.elapsedRealtime()
                 lastFrameMs = now - frameStart
-                if (frames % 5 == 0) {
-                    Log.d("RRS", "frame ${w}x$h native=$nativeMs total=$lastFrameMs ms")
-                }
                 if (now - windowStart >= 1000) {
                     measuredFps = frames * 1000.0 / (now - windowStart)
                     frames = 0
                     windowStart = now
                     updateStats()
                 }
-                val budget = 66 - lastFrameMs
+                val budget = 83 - lastFrameMs
                 if (budget > 0) Thread.sleep(budget)
+            }
+        }
+    }
+
+    private fun startMeterLoop() {
+        thread(name = "rrs-meters", isDaemon = true) {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+            while (running.get()) {
+                val levels = try {
+                    val array = JSONArray(Native.mixerLevels(collectionJson, elapsed()))
+                    (0 until array.length()).map { i ->
+                        val o = array.getJSONObject(i)
+                        o.getString("id") to o.getDouble("db").toFloat()
+                    }
+                } catch (e: Throwable) {
+                    emptyList()
+                }
+                if (levels.isNotEmpty()) {
+                    runOnUiThread {
+                        for (i in 0 until mixerList.childCount) {
+                            val row = mixerList.getChildAt(i) as? LinearLayout ?: continue
+                            val meter = row.getChildAt(2) as? MeterBar ?: continue
+                            val db = row.getChildAt(3) as? TextView ?: continue
+                            val entry = levels.getOrNull(i) ?: continue
+                            val muted = audio.getOrNull(i)?.muted ?: false
+                            val level = if (muted) -60f else entry.second
+                            meter.level = level
+                            db.text = if (muted) "muted" else String.format(Locale.US, "%.1f dB", level)
+                        }
+                    }
+                }
+                if (recording.get()) {
+                    val ms = SystemClock.elapsedRealtime() - recordStartedAt
+                    runOnUiThread {
+                        recBadge.text = String.format(Locale.US, "● REC %02d:%02d", ms / 60000, (ms / 1000) % 60)
+                    }
+                }
+                Thread.sleep(250)
             }
         }
     }
@@ -401,8 +844,7 @@ class MainActivity : AppCompatActivity() {
         runOnUiThread {
             stats.text = String.format(
                 Locale.US,
-                "v%s · %.1f fps · %d ms · %dx%d",
-                Native.version(),
+                "%.1f fps · %d ms · %dx%d",
                 measuredFps,
                 lastFrameMs,
                 previewWidth,
@@ -411,24 +853,30 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ------------------------------------------------------------ recording
+    // -------------------------------------------------------------- recording
 
     private fun toggleRecording() {
         if (recording.get()) {
             recording.set(false)
-            recordButton.text = getString(R.string.record)
+            recordButton.text = "Start Recording"
+            recordButton.setBackgroundColor(bgInput)
             status.text = "stopping…"
             return
         }
         val preset = outputPresets[outputPreset]
-        val (width, height, seconds, fps) = listOf(preset.width, preset.height, preset.seconds, preset.fps)
+        val width = preset.width
+        val height = preset.height
+        val seconds = preset.seconds
+        val fps = preset.fps
         val name = "RRS-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + ".mp4"
         val dir = getExternalFilesDir(null) ?: filesDir
         val file = File(dir, name)
-        val scene = currentScene
+        val scene = scenes.getOrNull(liveScene)?.name ?: "Main"
         val json = collectionJson
         recording.set(true)
-        recordButton.text = getString(R.string.stop)
+        recordStartedAt = SystemClock.elapsedRealtime()
+        recordButton.text = "Stop Recording"
+        recordButton.setBackgroundColor(Color.parseColor("#2E7D4F"))
         progress.visibility = View.VISIBLE
         progress.progress = 0
 
@@ -464,8 +912,10 @@ class MainActivity : AppCompatActivity() {
             } finally {
                 recording.set(false)
                 runOnUiThread {
-                    recordButton.text = getString(R.string.record)
+                    recordButton.text = "Start Recording"
+                    recordButton.setBackgroundColor(bgInput)
                     progress.visibility = View.INVISIBLE
+                    recBadge.text = ""
                 }
             }
         }
@@ -478,7 +928,7 @@ class MainActivity : AppCompatActivity() {
         val name = "RRS-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + ".png"
         val dir = getExternalFilesDir(null) ?: filesDir
         val file = File(dir, name)
-        val scene = currentScene
+        val scene = scenes.getOrNull(liveScene)?.name ?: "Main"
         val json = collectionJson
         val t = elapsed()
         thread(name = "rrs-snapshot") {

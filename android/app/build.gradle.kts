@@ -11,8 +11,8 @@ android {
         applicationId = "dev.rrs.studio"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
         ndk {
             // x86_64 for the emulator, arm64-v8a for tablets and phones.
             abiFilters += listOf("arm64-v8a", "x86_64")
