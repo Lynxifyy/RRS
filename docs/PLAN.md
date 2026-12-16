@@ -3,6 +3,9 @@
 Rust Recording Studio — a Rust rebuild of OBS Studio's core authoring model, plus a
 first-class Android app. Derived from `docs/RESEARCH.md`.
 
+> **Status: complete.** All five phases shipped. Phase 5 added this README set, the
+> screenshot gallery, the Android release build and the 1.0.0 release.
+
 ## Deliverables
 
 | # | Crate / area | Contents |
