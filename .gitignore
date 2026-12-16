@@ -1,0 +1,15 @@
+/target
+**/target
+*.mp4
+*.mkv
+*.wav
+*.h264
+.rrs-render/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.iml
+.venv/
+__pycache__/
