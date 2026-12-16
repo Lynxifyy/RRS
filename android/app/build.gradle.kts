@@ -19,6 +19,11 @@ android {
         }
     }
 
+    val releaseStore = System.getenv("RRS_KEYSTORE")
+    val releaseStorePassword = System.getenv("RRS_KEYSTORE_PASSWORD")
+    val releaseKeyAlias = System.getenv("RRS_KEY_ALIAS") ?: "rrs"
+    val releaseKeyPassword = System.getenv("RRS_KEY_PASSWORD")
+
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
@@ -26,9 +31,18 @@ android {
         }
         release {
             isMinifyEnabled = false
-            // Signed with the debug key so `assembleRelease` produces an
-            // installable APK without a keystore in the repository.
-            signingConfig = signingConfigs.getByName("debug")
+            // Use the real release key when the environment provides one; fall
+            // back to the debug key so a fresh clone can still build an APK.
+            signingConfig = if (releaseStore != null && releaseStorePassword != null) {
+                signingConfigs.create("release") {
+                    storeFile = file(releaseStore)
+                    storePassword = releaseStorePassword
+                    keyAlias = releaseKeyAlias
+                    keyPassword = releaseKeyPassword ?: releaseStorePassword
+                }
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

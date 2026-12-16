@@ -301,6 +301,24 @@ adb shell am start -n dev.rrs.studio.debug/dev.rrs.studio.MainActivity
 and phones. The script also builds the CLI for Android (`rrs` runs on-device — see
 [CLI on Android](#cli-on-android)).
 
+#### Signing
+
+`assembleRelease` signs with a real key when the environment provides one, and falls back to
+the debug key otherwise:
+
+```bash
+export RRS_KEYSTORE=/path/to/rrs-release.jks
+export RRS_KEYSTORE_PASSWORD=…        # also used for the key unless RRS_KEY_PASSWORD is set
+export RRS_KEY_ALIAS=rrs
+./gradlew :app:assembleRelease
+```
+
+The 1.0.0 APK attached to the GitHub release is signed with an RSA-4096 key,
+`CN=RRS, O=Lynxifyy, C=US`, SHA-256
+`DB:77:54:69:93:97:29:D4:A6:EE:EF:BB:E0:C0:EE:9C:B6:D0:87:C9:1A:F3:19:B9:65:3D:9C:B6:F7:33:D9:9A`.
+A debug-signed build uses a different certificate, so Android treats the two as different
+apps: uninstall one before installing the other.
+
 ---
 
 ## Quick start
