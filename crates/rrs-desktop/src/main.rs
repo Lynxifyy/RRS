@@ -1,28 +1,28 @@
 //! RRS Studio — the desktop front end.
 //!
-//! Layout mirrors OBS: menu bar, scenes and sources docks on the left,
-//! preview/program in the middle, properties, filters and the audio mixer on
-//! the right, and a stats bar along the bottom. Everything is drawn with egui
-//! and rendered by `rrs-core`, so the preview is the same compositor that
-//! writes the MP4.
+//! The window is laid out like OBS: menu bar, full-height Scenes/Sources column,
+//! Audio Mixer / Scene Transitions / Controls along the bottom, the canvas in
+//! the middle and a status bar with CPU, FPS, dropped frames and timers.
 
-mod panels;
-mod state;
+mod app;
+mod dialogs;
+mod docks;
+mod icons;
+mod theme;
 
 use eframe::egui;
-use state::Studio;
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1680.0, 1000.0])
+            .with_inner_size([1600.0, 940.0])
             .with_min_inner_size([1100.0, 700.0])
-            .with_title("RRS Studio — Rust Recording Studio"),
+            .with_title("RRS 1.1.0 — Rust Recording Studio"),
         ..Default::default()
     };
     eframe::run_native(
         "RRS Studio",
         options,
-        Box::new(|cc| Ok(Box::new(Studio::new(cc)))),
+        Box::new(|cc| Ok(Box::new(app::Studio::new(cc)))),
     )
 }
