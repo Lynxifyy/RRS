@@ -373,7 +373,7 @@ export RRS_KEY_ALIAS=rrs
 ./gradlew :app:assembleRelease
 ```
 
-The 1.0.0 APK attached to the GitHub release is signed with an RSA-4096 key,
+The 1.1.0 APK attached to the GitHub release is signed with an RSA-4096 key,
 `CN=RRS, O=Lynxifyy, C=US`, SHA-256
 `DB:77:54:69:93:97:29:D4:A6:EE:EF:BB:E0:C0:EE:9C:B6:D0:87:C9:1A:F3:19:B9:65:3D:9C:B6:F7:33:D9:9A`.
 A debug-signed build uses a different certificate, so Android treats the two as different
@@ -386,7 +386,7 @@ apps: uninstall one before installing the other.
 ```bash
 $ rrs doctor
 RRS doctor
-  [ok] rrs      v1.0.0
+  [ok] rrs      v1.1.0
   [ok] host     linux x86_64
   [ok] cpu      4 logical cores
   [ok] ffmpeg   ffmpeg version 7.1.6
@@ -400,7 +400,7 @@ Render the built-in demo scene to a 1080p MP4:
 
 ```bash
 $ rrs render --demo --seconds 2 --fps 30 -o demo.mp4
-RRS render  v1.0.0
+RRS render  v1.1.0
   collection  <demo>
   scene       Studio
   canvas      1920x1080 @ 30 fps
@@ -562,10 +562,11 @@ GPU). Numbers measured on it:
 
 | Path | Result |
 |---|---|
-| Preview, 640×360 | 0.2 – 0.5 fps (2 – 5 s per frame) |
+| Preview, 480×270 (1.1 `mobile_collection`) | ~9 s per frame, 0.1 fps |
 | Preview, 320×180 | ~1 fps |
 | Record 320×180 × 10 frames | 9 frames in ~45 s |
 | Record 640×360 × 45 frames @ 15 fps | 44 frames in ~4 min |
+| `Native.ping` (2M `f32` multiply-adds) | 11.3 s |
 
 That is a TCG emulator sharing four host cores with a software rasteriser — roughly two
 orders of magnitude slower than native. On real hardware (any ARM64 tablet or phone with
@@ -591,7 +592,7 @@ The CLI cross-compiles and runs on the device:
 $ adb push target/x86_64-linux-android/release/rrs /data/local/tmp/rrs
 $ adb shell "cd /data/local/tmp && ./rrs doctor"
 RRS doctor
-  [ok] rrs      v1.0.0
+  [ok] rrs      v1.1.0
   [ok] host     linux aarch64/x86_64
   [--] ffmpeg   not found
   [ok] demo     built-in collection validates
