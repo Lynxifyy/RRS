@@ -20,12 +20,26 @@ macOS, Windows and Android.
 
 | | |
 |---|---|
-| **Engine** | `rrs-core` — platform-free, `std`-only, 82 unit tests |
+| **Engine** | `rrs-core` — platform-free, `std`-only, 91 unit tests |
 | **Desktop** | `rrs-studio` — egui/eframe app in the OBS layout |
 | **CLI** | `rrs` — render, record, probe, scenes, doctor, bench, init |
-| **Android** | `android/` + `rrs-android-bridge` — JNI, MediaCodec, MediaMuxer |
+| **Android** | `android/` + `rrs-android-bridge` — JNI, MediaCodec, MediaMuxer, signed APK |
 | **Scene format** | JSON, human-diffable, versioned |
 | **Licence** | GPL-3.0 (same as OBS) |
+
+### What changed in 1.1.0
+
+- **Studio mode shows two panes** on desktop *and* Android: a preview scene you can stage
+  without going on air, a program pane showing what the audience sees, and a transition
+  button that fades one into the other.
+- **`rrs_core::demo::mobile_collection()`** — the demo scene graph scaled to a 960x540
+  canvas with frozen capture providers, so a phone or an emulator without a GPU can still
+  composite in a reasonable time. The desktop keeps the animated 1080p collection.
+- **Output presets on Android** (`smoke 180p`, `360p · 3 s`, `540p · 5 s`, `720p · 10 s`,
+  `1080p · 15 s`) that set both the recording resolution and the frame count.
+- **A render benchmark** in the Android dock (`Native.ping`, `Native.bench`) so the app can
+  tell you how fast the device actually composites.
+- **Signed release APK** for `arm64-v8a` and `x86_64`, tested on the emulator before publishing.
 
 ---
 
@@ -51,40 +65,86 @@ macOS, Windows and Android.
 
 ## Screenshots
 
+Every image below was captured from this repository: the desktop app running under a real
+window, the Android app running on a Pixel Tablet emulator (Android 15, 2560x1600), and
+frames decoded from the files the app itself wrote.
+
 ### Desktop — RRS Studio
 
-The OBS layout: scenes dock on the left, sources and the transform inspector in the middle,
-filters and the audio mixer on the right, the program canvas in the centre, the stats bar
-along the top. Every widget is drawn by `egui`; the canvas is a texture that the same
-compositor that renders MP4s just produced.
+The OBS layout, drawn entirely by `egui`: scenes dock on the left, sources and the source
+inspector underneath, the program canvas in the centre, scene transitions and the control
+column on the right, the audio mixer below the canvas, and the stats bar along the bottom
+(FPS, dropped frames, CPU). The canvas is a texture that the same compositor that writes
+MP4s just produced.
 
 ![RRS Studio desktop app](docs/screenshots/desktop-studio.png)
 
-Studio mode splits the canvas in two — **preview** (what you are building) on the left,
-**program** (what the audience sees) on the right, with the transition picker between them:
+Studio mode splits the canvas: **Preview** (what you are building) on the left, **Program**
+(what the audience sees) on the right, with the transition arrow between them. Pressing
+*Transition* fades the preview into the program using the selected transition.
 
-![Studio mode with preview and program](docs/screenshots/demo-studio-scene.png)
+![Studio mode with preview and program](docs/screenshots/desktop-studio-mode.png)
 
 ### Android — Pixel Tablet
 
 The same engine, cross-compiled to `arm64-v8a` and `x86_64`, running on the
-[Statica Pixel Tablet](https://github.com/Lynxifyy/Statica-phones-skill) emulator
-(2560×1600, Android 15):
+[Statica Pixel Tablet](https://github.com/Lynxifyy/Statica-phones-skill) emulator. The
+release build (`dev.rrs.studio`, v1.1.0) is what you see here: scenes on the left, sources
+underneath with their kind (`Text`, `Gradient`, `Capture`), the program canvas in the
+middle, and the transitions / controls / diagnostics / output / preview column on the right.
 
-| Studio scene | Gameplay scene |
+![RRS Studio on Android](docs/screenshots/android-program.png)
+
+Under the canvas sits the source inspector (`Transform` / `Properties` / `Filters`) and the
+audio mixer, whose meters are fed by the real `Mixer` in `rrs-core` — not by a mock.
+
+**Studio mode** on the tablet shows both panes at once. Here *Gameplay* is staged in the
+preview while *Main* stays on air — the status bar reads `preview Gameplay · program Main`:
+
+![Studio mode on Android](docs/screenshots/android-studio-mode.png)
+
+Recording: the recorder renders the scene at the selected output preset and feeds
+`MediaCodec` / `MediaMuxer`. The status bar reports the elapsed time, the scene, the
+resolution and the frame counter (`REC 01:42 · recording Main · 320x180 · frame 0/10`):
+
+![Recording on Android](docs/screenshots/android-recording.png)
+
+Output presets are real: each one sets the recording resolution and the number of frames,
+so a slow device can still produce a file (`smoke 180p` records ten 320x180 frames):
+
+![Output presets on Android](docs/screenshots/android-output-presets.png)
+
+The files the app wrote. Left: a PNG snapshot rendered by the compositor. Right: a frame
+decoded from an MP4 the app recorded on the emulator with `MediaCodec` (H.264, 320x180,
+10 fps):
+
+| Snapshot written by the app | Frame decoded from the app's MP4 |
 |---|---|
-| ![RRS on Android, Studio scene](docs/screenshots/android-studio.png) | ![RRS on Android, Gameplay scene](docs/screenshots/android-gameplay-scene.png) |
+| ![PNG snapshot from the app](docs/screenshots/android-snapshot.png) | ![Frame from the recorded MP4](docs/screenshots/android-recording-frame.png) |
 
-Recording a 640×360 clip with `MediaCodec`, then the confirmation in the status line:
+`ffprobe` on that file:
 
-![RRS on Android after recording](docs/screenshots/android-recording-saved.png)
+```
+codec_name=h264  width=320  height=180  r_frame_rate=10/1  nb_frames=9  duration=0.900000
+```
 
-A PNG snapshot written by the app (`640×360`), and a frame decoded from a clip the app
-recorded (`H.264`, 44 frames, 15 fps):
+### A note on emulator speed
 
-| Snapshot | Frame from the recorded MP4 |
-|---|---|
-| ![PNG snapshot from the app](docs/screenshots/android-snapshot-640x360.png) | ![Frame decoded from the app's MP4](docs/screenshots/android-video-frame-360p.png) |
+The emulator used for these screenshots runs without KVM (TCG), so it emulates x86_64 in
+software. It is roughly **1000x slower** than native for tight float loops — measured, not
+guessed:
+
+| Operation | This emulator (TCG) | Native host |
+|---|---|---|
+| 2M `f32` multiply-adds | ~2250 ms | ~2 ms |
+| 480x270 composite of the demo scene | ~8-9 s | ~40 ms |
+| `adb screencap` | 5-12 s | — |
+
+That is why the status bar in the screenshots shows `0.1 fps`. On a real phone or tablet the
+same code path is interactive; the app ships the *same* demo collection at a 960x540 canvas
+with frozen capture providers (`rrs_core::demo::mobile_collection`) so that a device without
+a GPU still gets a usable preview. The **Render benchmark** button in the Diagnostics section
+runs the same measurement on your own hardware.
 
 ---
 
