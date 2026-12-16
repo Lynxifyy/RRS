@@ -172,3 +172,29 @@
 - **No `libminecraftpe.so` in the repo**: cannot verify a real `sendToServer` byte
   pattern or vtable index. Documented in `docs/PATTERN_PROVENANCE.md`; details in
   `2026-12-15.md`.
+
+## RRS — Rust Recording Studio (2026-12-16)
+
+- Repo `/workspace/project/RRS` → github.com/Lynxifyy/RRS. Workspace crates: `rrs-core`
+  (engine), `rrs-cli` (`rrs`), `rrs-desktop` (`rrs-studio`, egui), `rrs-android-bridge` (JNI
+  cdylib), plus `android/` Gradle app. 85 tests (`cargo test --workspace --release`).
+- Phases = commits; all authored `Lynxifyy <Lynxifyy@proton.me>`, never co-authored.
+  Released v1.0.0 with `RRS-1.0.0-android.apk`.
+- **Emulator perf truth**: the Statica Pixel Tablet AVD (TCG, software GPU) is ~30-100x
+  slower than native for the scalar compositor. Before caching, one 320x180 frame took 17 s
+  (mostly ab_glyph rasterisation + full-image pattern passes). Fixes that mattered: static
+  pattern cache per (w,h,label), bounding-box-limited sweep/marker passes, glyph bitmap cache
+  keyed (face, size bits, char) with pen positions rounded to whole pixels.
+- Android record path: `MediaCodec` input buffers can return <0 on the first frames — retry
+  `dequeueInputBuffer` in a loop with `drain()` between attempts, else frames are dropped
+  (9/10 at 320x180, 44/45 at 360p are typical on the emulator).
+- Android 15 (targetSdk 35) forces edge-to-edge: the nav bar covers bottom controls unless
+  `ViewCompat.setOnApplyWindowInsetsListener` pads the root view.
+- Release signing: `assembleRelease` reads `RRS_KEYSTORE`, `RRS_KEYSTORE_PASSWORD`,
+  `RRS_KEY_ALIAS`, `RRS_KEY_PASSWORD`; keystore at `/workspace/keys/rrs-release.jks`
+  (alias `rrs`, RSA-4096, password in `/workspace/keys/rrs-release.pass`). Falls back to the
+  debug key when unset. **Never rotate** — it changes the app identity for sideloaded users.
+- `gh` needs `GH_TOKEN=$GITHUB_TOKEN`; plain `gh auth status` reports logged out.
+- README JSON examples must match serde tagging: sources/items use `"kind"`, filters and
+  transitions use `"type"` (externally tagged: `"kind": {"type": "fade"}`). Validate doc
+  examples with `rrs scenes --collection`.
