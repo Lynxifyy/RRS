@@ -35,6 +35,9 @@ struct SourceRuntime {
 pub struct Compositor {
     pub width: u32,
     pub height: u32,
+    /// Uniform output scale, used by previews: 0.5 renders a 1920x1080 scene
+    /// into a 960x540 frame with every transform scaled to match.
+    pub scale: f32,
     pub stats: RenderStats,
     max_depth: u32,
     providers: HashMap<String, Box<dyn FrameProvider>>,
@@ -47,12 +50,21 @@ impl Compositor {
         Compositor {
             width: width.max(16),
             height: height.max(16),
+            scale: 1.0,
             stats: RenderStats::default(),
             max_depth: 8,
             providers: HashMap::new(),
             runtimes: HashMap::new(),
             filter_cache: FilterCache::default(),
         }
+    }
+
+    pub fn out_width(&self) -> u32 {
+        ((self.width as f32 * self.scale).round() as u32).max(16)
+    }
+
+    pub fn out_height(&self) -> u32 {
+        ((self.height as f32 * self.scale).round() as u32).max(9)
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -87,11 +99,13 @@ impl Compositor {
 
     /// Render a scene by name onto a fresh canvas.
     pub fn render(&mut self, coll: &SceneCollection, scene: &str, t: f64) -> Result<Frame> {
+        // The target size follows `scale`, so previews and full renders share
+        // one code path.
         let started = std::time::Instant::now();
         let sc = coll
             .scene(scene)
             .ok_or_else(|| Error::Missing(format!("scene {scene:?} does not exist")))?;
-        let mut target = Frame::new(self.width, self.height);
+        let mut target = Frame::new(self.out_width(), self.out_height());
         match sc.background {
             Some(bg) => target.clear(bg),
             None => target.clear(Color::TRANSPARENT),
@@ -113,13 +127,10 @@ impl Compositor {
         t: f64,
         max_width: u32,
     ) -> Result<Frame> {
-        let (w0, h0) = (self.width, self.height);
-        let scale = (max_width as f32 / w0 as f32).min(1.0);
-        let w = (w0 as f32 * scale).max(16.0) as u32;
-        let h = (h0 as f32 * scale).max(9.0) as u32;
-        self.resize(w, h);
+        let previous = self.scale;
+        self.scale = (max_width as f32 / self.width as f32).clamp(0.05, 1.0);
         let frame = self.render(coll, scene, t);
-        self.resize(w0, h0);
+        self.scale = previous;
         frame
     }
 
@@ -176,9 +187,12 @@ impl Compositor {
 
             let source_size = (frame.width, frame.height);
             let src_rect = item.transform.source_rect(source_size);
-            let matrix = item
+            let mut matrix = item
                 .transform
                 .matrix(source_size, (self.width, self.height));
+            if self.scale != 1.0 {
+                matrix = Mat2x3::scale(self.scale, self.scale).mul(&matrix);
+            }
             draw_transformed(
                 target,
                 &frame,
@@ -257,7 +271,7 @@ impl Compositor {
                 let nested = coll
                     .scene(scene)
                     .ok_or_else(|| Error::Missing(format!("nested scene {scene:?} missing")))?;
-                let mut target = Frame::new(self.width, self.height);
+                let mut target = Frame::new(self.out_width(), self.out_height());
                 match nested.background {
                     Some(bg) => target.clear(bg),
                     None => target.clear(Color::TRANSPARENT),
@@ -601,5 +615,37 @@ mod tests {
         let coll = SceneCollection::new("x");
         let mut c = Compositor::new(10, 10);
         assert!(c.render(&coll, "nope", 0.0).is_err());
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+    use crate::demo;
+    use crate::frame::ScaleMode;
+    use crate::math::Color;
+
+    #[test]
+    fn preview_scale_matches_downscaled_full_render() {
+        let coll = demo::demo_collection();
+        let mut full = Compositor::new(coll.canvas.width, coll.canvas.height);
+        demo::register_fallback_providers(&mut full, &coll);
+        let a = full.render(&coll, "Studio", 2.0).unwrap();
+        let reference = a.resize(640, 360, ScaleMode::Bilinear);
+        let mut small = Compositor::new(coll.canvas.width, coll.canvas.height);
+        demo::register_fallback_providers(&mut small, &coll);
+        let b = small.render_preview(&coll, "Studio", 2.0, 640).unwrap();
+        assert_eq!((b.width, b.height), (640, 360));
+        // The footer bar occupies the bottom 84 px of the 1080 px canvas.
+        let footer_a = reference.pixel(320, 350);
+        let footer_b = b.pixel(320, 350);
+        let delta = (footer_a.r as i32 - footer_b.r as i32).abs()
+            + (footer_a.g as i32 - footer_b.g as i32).abs()
+            + (footer_a.b as i32 - footer_b.b as i32).abs();
+        assert!(delta < 90, "footer {footer_a:?} vs {footer_b:?}");
+        // And the very bottom row must not be the wallpaper gradient.
+        let bottom = b.pixel(320, 359);
+        assert!(bottom.r < 40, "bottom row {bottom:?}");
+        let _ = Color::BLACK;
     }
 }
