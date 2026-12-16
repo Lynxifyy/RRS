@@ -5,9 +5,9 @@
 
 use crate::frame::Frame;
 use crate::math::{Color, Rect, Vec2};
-use ab_glyph::{Font, FontVec, Glyph, PxScale, ScaleFont};
+use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
 use serde::{Deserialize, Serialize};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub const REGULAR_TTF: &[u8] = include_bytes!("../assets/LiberationSans-Regular.ttf");
 pub const BOLD_TTF: &[u8] = include_bytes!("../assets/LiberationSans-Bold.ttf");
@@ -277,6 +277,63 @@ fn line_origin(base: f32, line_width: &f32, align: TextAlign, block_width: f32) 
     }
 }
 
+/// A rasterised glyph at one size, positioned relative to a pen at (0, 0).
+struct GlyphBitmap {
+    left: i32,
+    top: i32,
+    width: u32,
+    height: u32,
+    coverage: Vec<f32>,
+}
+
+/// Glyph rasterisation is the most expensive part of drawing text, and the same
+/// few hundred glyphs are drawn on every frame, so they are cached by face,
+/// size and character.
+fn glyph_bitmap(face: FontFace, size: f32, c: char) -> Option<Arc<GlyphBitmap>> {
+    use std::collections::HashMap;
+    type Key = (u8, u32, char);
+    static CACHE: OnceLock<Mutex<HashMap<Key, Option<Arc<GlyphBitmap>>>>> = OnceLock::new();
+
+    let key = (face as u8, size.to_bits(), c);
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = cache.lock() {
+        if let Some(hit) = guard.get(&key) {
+            return hit.clone();
+        }
+        let bitmap = build_glyph(face, size, c).map(Arc::new);
+        guard.insert(key, bitmap.clone());
+        return bitmap;
+    }
+    build_glyph(face, size, c).map(Arc::new)
+}
+
+fn build_glyph(face: FontFace, size: f32, c: char) -> Option<GlyphBitmap> {
+    let font = face.font();
+    let scale = PxScale::from(size);
+    let id = font.glyph_id(c);
+    let glyph = id.with_scale_and_position(scale, ab_glyph::point(0.0, 0.0));
+    let outline = font.outline_glyph(glyph)?;
+    let bounds = outline.px_bounds();
+    let width = bounds.width() as u32;
+    let height = bounds.height() as u32;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let mut coverage = vec![0.0f32; (width * height) as usize];
+    outline.draw(|gx, gy, value| {
+        if gx < width && gy < height {
+            coverage[(gy * width + gx) as usize] = value;
+        }
+    });
+    Some(GlyphBitmap {
+        left: bounds.min.x as i32,
+        top: bounds.min.y as i32,
+        width,
+        height,
+        coverage,
+    })
+}
+
 fn raster_line(target: &mut Frame, line: &str, origin: Vec2, style: &TextStyle, color: Color) {
     let font = style.face.font();
     let scale = PxScale::from(style.size);
@@ -291,29 +348,30 @@ fn raster_line(target: &mut Frame, line: &str, origin: Vec2, style: &TextStyle, 
         if let Some(p) = prev {
             pen_x += scaled.kern(p, id);
         }
-        let glyph: Glyph = id.with_scale_and_position(scale, ab_glyph::point(pen_x, baseline));
-        if let Some(outline) = font.outline_glyph(glyph) {
-            let bounds = outline.px_bounds();
-            outline.draw(|gx, gy, coverage| {
-                if coverage <= 0.004 {
-                    return;
+        if let Some(bitmap) = glyph_bitmap(style.face, style.size, c) {
+            // Glyphs are cached at whole-pixel offsets; the advance stays
+            // fractional so the line keeps its natural rhythm.
+            let x0 = pen_x.round() as i32 + bitmap.left;
+            let y0 = baseline.round() as i32 + bitmap.top;
+            for gy in 0..bitmap.height {
+                for gx in 0..bitmap.width {
+                    let coverage = bitmap.coverage[(gy * bitmap.width + gx) as usize];
+                    if coverage <= 0.004 {
+                        continue;
+                    }
+                    let x = x0 + gx as i32;
+                    let y = y0 + gy as i32;
+                    if x < 0 || y < 0 || x >= target.width as i32 || y >= target.height as i32 {
+                        continue;
+                    }
+                    let px = color.with_alpha((color.a as f32 * coverage) as u8);
+                    let i = target.index(x as u32, y as u32);
+                    let mut dst = [0u8; 4];
+                    dst.copy_from_slice(&target.data[i..i + 4]);
+                    crate::frame::blend_over(&mut dst, px, crate::frame::BlendMode::Normal, 1.0);
+                    target.data[i..i + 4].copy_from_slice(&dst);
                 }
-                let x = bounds.min.x as i32 + gx as i32;
-                let y = bounds.min.y as i32 + gy as i32;
-                if x < 0 || y < 0 {
-                    return;
-                }
-                let (x, y) = (x as u32, y as u32);
-                if x >= target.width || y >= target.height {
-                    return;
-                }
-                let px = color.with_alpha((color.a as f32 * coverage) as u8);
-                let i = target.index(x, y);
-                let mut dst = [0u8; 4];
-                dst.copy_from_slice(&target.data[i..i + 4]);
-                crate::frame::blend_over(&mut dst, px, crate::frame::BlendMode::Normal, 1.0);
-                target.data[i..i + 4].copy_from_slice(&dst);
-            });
+            }
         }
         pen_x += scaled.h_advance(id) + style.letter_spacing;
         prev = Some(id);

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">RRS</string>
+    <string name="app_long_name">Rust Recording Studio</string>
+    <string name="record">RECORD</string>
+    <string name="stop">STOP</string>
+    <string name="snapshot">SNAPSHOT</string>
+    <string name="transition">TRANSITION</string>
+</resources>

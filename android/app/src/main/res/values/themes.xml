@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.RRS" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">@color/rrs_ink</item>
+        <item name="android:statusBarColor">@color/rrs_ink</item>
+        <item name="android:navigationBarColor">@color/rrs_ink</item>
+        <item name="android:textColor">@color/rrs_text</item>
+        <item name="colorAccent">@color/rrs_accent</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

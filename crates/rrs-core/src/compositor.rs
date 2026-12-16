@@ -626,6 +626,21 @@ mod preview_tests {
     use crate::math::Color;
 
     #[test]
+    fn report_scaled_render_timing() {
+        let coll = demo::demo_collection();
+        let mut c = Compositor::new(coll.canvas.width, coll.canvas.height);
+        c.scale = 640.0 / coll.canvas.width as f32;
+        demo::register_fallback_providers(&mut c, &coll);
+        let t0 = std::time::Instant::now();
+        for i in 0..20 {
+            c.render(&coll, "Studio", i as f64 * 0.033).unwrap();
+        }
+        let per = t0.elapsed().as_secs_f64() * 1000.0 / 20.0;
+        println!("scaled 640x360 render: {per:.2} ms/frame");
+        assert!(per < 500.0);
+    }
+
+    #[test]
     fn preview_scale_matches_downscaled_full_render() {
         let coll = demo::demo_collection();
         let mut full = Compositor::new(coll.canvas.width, coll.canvas.height);

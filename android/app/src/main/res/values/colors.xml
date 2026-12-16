@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="rrs_ink">#0B1020</color>
+    <color name="rrs_panel">#151A2C</color>
+    <color name="rrs_panel_alt">#1E2438</color>
+    <color name="rrs_accent">#FF7A1A</color>
+    <color name="rrs_cyan">#56D6FF</color>
+    <color name="rrs_text">#E6EAF5</color>
+    <color name="rrs_muted">#96A0B4</color>
+    <color name="rrs_live">#FF5A5A</color>
+</resources>

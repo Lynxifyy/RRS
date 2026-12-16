@@ -13,3 +13,5 @@ android/.idea/
 *.iml
 .venv/
 __pycache__/
+android/app/src/main/jniLibs/
+android/.kotlin/

@@ -248,6 +248,7 @@ pub struct TestPatternProvider {
     height: u32,
     label: String,
     t: f64,
+    cached: Option<(i64, Frame)>,
 }
 
 impl TestPatternProvider {
@@ -257,6 +258,7 @@ impl TestPatternProvider {
             height,
             label: label.into(),
             t: 0.0,
+            cached: None,
         }
     }
 
@@ -279,13 +281,75 @@ impl FrameProvider for TestPatternProvider {
     }
     fn latest(&mut self, t: f64) -> Option<Frame> {
         let time = if self.t > 0.0 { self.t } else { t };
-        Some(self.frame_at(time))
+        // A capture source refreshes at its own rate; regenerating the pattern
+        // for every composite would dominate the frame budget on slow hosts.
+        let bucket = (time * 10.0) as i64;
+        match &self.cached {
+            Some((b, frame)) if *b == bucket => Some(frame.clone()),
+            _ => {
+                let frame = self.frame_at(time);
+                self.cached = Some((bucket, frame.clone()));
+                Some(frame)
+            }
+        }
     }
 }
 
 /// Draw a synthetic desktop: wallpaper gradient, window chrome, animated
 /// highlight, bouncing marker, clock and resolution badge.
 pub fn render_test_pattern(width: u32, height: u32, t: f64, label: &str) -> Frame {
+    let mut f = base_pattern(width, height, label);
+    draw_tiles(&mut f, t);
+    draw_sweep(&mut f, t);
+    draw_ball(&mut f, t);
+
+    // Badge.
+    let (w, h) = (f.width, f.height);
+    let badge = format!("{w}x{h}  ·  {:.1}s", t);
+    let style = TextStyle {
+        size: (h as f32 * 0.028).max(11.0),
+        color: Color::rgb(220, 226, 240),
+        face: text::FontFace::Mono,
+        background: Some(text::Background {
+            color: Color::rgba(0, 0, 0, 170),
+            padding: 8.0,
+            radius: 6.0,
+        }),
+        ..Default::default()
+    };
+    let m = text::measure_block(&badge, &style);
+    text::draw(
+        &mut f,
+        &badge,
+        Vec2::new(w as f32 - m.x - 24.0, h as f32 - m.y - 20.0),
+        &style,
+    );
+
+    f
+}
+
+/// The static part of the pattern. Building it costs a full-image gradient and
+/// vignette, so it is cached per size and reused by every frame.
+fn base_pattern(width: u32, height: u32, label: &str) -> Frame {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    type Key = (u32, u32, String);
+    static CACHE: OnceLock<Mutex<HashMap<Key, Frame>>> = OnceLock::new();
+
+    let key = (width, height, label.to_string());
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = cache.lock() {
+        if let Some(frame) = guard.get(&key) {
+            return frame.clone();
+        }
+        let frame = build_base_pattern(width, height, label);
+        guard.insert(key, frame.clone());
+        return frame;
+    }
+    build_base_pattern(width, height, label)
+}
+
+fn build_base_pattern(width: u32, height: u32, label: &str) -> Frame {
     let w = width.max(64);
     let h = height.max(64);
     let mut f = Frame::new(w, h);
@@ -294,19 +358,25 @@ pub fn render_test_pattern(width: u32, height: u32, t: f64, label: &str) -> Fram
     let from = Color::rgb(18, 24, 44);
     let to = Color::rgb(58, 28, 78);
     for y in 0..h {
+        let fy = y as f32 / h as f32;
+        let cy = fy - 0.5;
+        let cy2 = cy * cy;
         for x in 0..w {
-            let g = ((x as f32 / w as f32) * 0.65 + (y as f32 / h as f32) * 0.35).clamp(0.0, 1.0);
-            let mut c = from.lerp(to, g);
-            let cx = x as f32 / w as f32 - 0.5;
-            let cy = y as f32 / h as f32 - 0.5;
-            let vig = 1.0 - (cx * cx + cy * cy).sqrt() * 0.55;
-            c = Color::rgba(
-                (c.r as f32 * vig) as u8,
-                (c.g as f32 * vig) as u8,
-                (c.b as f32 * vig) as u8,
-                255,
+            let fx = x as f32 / w as f32;
+            let g = (fx * 0.65 + fy * 0.35).clamp(0.0, 1.0);
+            let c = from.lerp(to, g);
+            let cx = fx - 0.5;
+            let vig = 1.0 - (cx * cx + cy2).sqrt() * 0.55;
+            f.set_pixel(
+                x,
+                y,
+                Color::rgba(
+                    (c.r as f32 * vig) as u8,
+                    (c.g as f32 * vig) as u8,
+                    (c.b as f32 * vig) as u8,
+                    255,
+                ),
             );
-            f.set_pixel(x, y, c);
         }
     }
 
@@ -343,13 +413,23 @@ pub fn render_test_pattern(width: u32, height: u32, t: f64, label: &str) -> Fram
             ..Default::default()
         },
     );
+    f
+}
 
-    // Content: a grid of tiles that pulse.
+fn draw_tiles(f: &mut Frame, t: f64) {
+    let (w, h) = (f.width, f.height);
+    let win = crate::math::Rect::new(
+        w as f32 * 0.03,
+        h as f32 * 0.06,
+        w as f32 * 0.90,
+        h as f32 * 0.86,
+    );
+    let title_h = (h as f32 * 0.045).max(28.0);
     let body = crate::math::Rect::new(
         win.x + 16.0,
-        title.bottom() + 16.0,
+        win.y + title_h + 16.0,
         win.w - 32.0,
-        win.h - title.h - 32.0,
+        win.h - title_h - 32.0,
     );
     let cols = 6;
     let rows = 4;
@@ -370,14 +450,19 @@ pub fn render_test_pattern(width: u32, height: u32, t: f64, label: &str) -> Fram
             f.fill_rect(r, c);
         }
     }
+}
 
-    // Sweeping highlight.
+fn draw_sweep(f: &mut Frame, t: f64) {
+    let (w, h) = (f.width, f.height);
     let sweep = ((t * 0.35).fract() * (w as f64 + 200.0)) as f32 - 100.0;
+    let half = 90.0f32;
+    let x0 = (sweep - half).floor().max(0.0) as u32;
+    let x1 = ((sweep + half).ceil()).min(w as f32) as u32;
     for y in 0..h {
-        for x in 0..w {
+        for x in x0..x1 {
             let d = (x as f32 - sweep).abs();
-            if d < 90.0 {
-                let a = (1.0 - d / 90.0).powi(2) * 0.12;
+            if d < half {
+                let a = (1.0 - d / half).powi(2) * 0.12;
                 let i = f.index(x, y);
                 let mut dst = [0u8; 4];
                 dst.copy_from_slice(&f.data[i..i + 4]);
@@ -391,13 +476,19 @@ pub fn render_test_pattern(width: u32, height: u32, t: f64, label: &str) -> Fram
             }
         }
     }
+}
 
-    // Bouncing marker, deterministic in time.
+fn draw_ball(f: &mut Frame, t: f64) {
+    let (w, h) = (f.width, f.height);
     let bx = ((t * 0.45).sin() * 0.5 + 0.5) as f32 * (w as f32 - 80.0) + 40.0;
     let by = ((t * 0.8).cos() * 0.5 + 0.5) as f32 * (h as f32 - 80.0) + 40.0;
     let rad = (w as f32 * 0.018).max(6.0);
-    for y in 0..h {
-        for x in 0..w {
+    let x0 = (bx - rad).floor().max(0.0) as u32;
+    let x1 = ((bx + rad).ceil()).min(w as f32) as u32;
+    let y0 = (by - rad).floor().max(0.0) as u32;
+    let y1 = ((by + rad).ceil()).min(h as f32) as u32;
+    for y in y0..y1 {
+        for x in x0..x1 {
             let dx = x as f32 - bx;
             let dy = y as f32 - by;
             let d = (dx * dx + dy * dy).sqrt();
@@ -416,29 +507,6 @@ pub fn render_test_pattern(width: u32, height: u32, t: f64, label: &str) -> Fram
             }
         }
     }
-
-    // Badge.
-    let badge = format!("{w}x{h}  ·  {:.1}s", t);
-    let style = TextStyle {
-        size: (h as f32 * 0.028).max(11.0),
-        color: Color::rgb(220, 226, 240),
-        face: text::FontFace::Mono,
-        background: Some(text::Background {
-            color: Color::rgba(0, 0, 0, 170),
-            padding: 8.0,
-            radius: 6.0,
-        }),
-        ..Default::default()
-    };
-    let m = text::measure_block(&badge, &style);
-    text::draw(
-        &mut f,
-        &badge,
-        Vec2::new(w as f32 - m.x - 24.0, h as f32 - m.y - 20.0),
-        &style,
-    );
-
-    f
 }
 
 /// Read one frame from an RRS raw clip (`RRSR` magic).
