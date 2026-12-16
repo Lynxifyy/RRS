@@ -198,3 +198,25 @@
 - README JSON examples must match serde tagging: sources/items use `"kind"`, filters and
   transitions use `"type"` (externally tagged: `"kind": {"type": "fade"}`). Validate doc
   examples with `rrs scenes --collection`.
+
+## RRS — Rust Recording Studio (`/workspace/project/RRS`, Lynxifyy/RRS)
+
+- OBS clone in Rust: `rrs-core` (compositor, sources, filters, transitions, mixer, text),
+  `rrs-cli`, `rrs-desktop` (egui/eframe, binary name `rrs-studio`), `android/` + `rrs-android-bridge`.
+- **Every commit must be authored `Lynxifyy <Lynxifyy@proton.me>`, no co-author line.**
+- Release key: `/workspace/keys/rrs-release.jks`, alias `rrs`, password in `rrs-release.pass`,
+  cert `CN=RRS, O=Lynxifyy, C=US`, SHA-256 `DB:77:54:69:…:D9:9A`. Build with
+  `RRS_KEYSTORE`/`RRS_KEYSTORE_PASSWORD`/`RRS_KEY_ALIAS=rrs` env vars; `apksigner` lives at
+  `/workspace/tools/android-sdk/build-tools/35.0.0/`. 1.1.0 = versionCode 2, release `v1.1.0`
+  ships `RRS-1.1.0.apk` + `.sha256`.
+- Android app opens `demo::mobile_collection()` (960x540, frozen 640x360 capture providers);
+  studio mode composites **both** preview and live scenes per frame (2x cost).
+- Emulator (TCG, no KVM) is ~1000x slower: 480x270 composite ~9 s/frame (0.1 fps). Recording
+  tests must use the `smoke 180p` preset (10 frames, ~2 min) — 720p·10s would take ~45 min.
+- **Kill the Xvfb/llvmpipe desktop app before timing anything on the emulator**: it pegs all
+  cores and stalls the guest (recording sat at "frame 0/10" for 100 s until it was killed).
+- Desktop screenshots: `Xvfb :99 -screen 0 1600x940x24`, run with `LIBGL_ALWAYS_SOFTWARE=1`,
+  capture with `ffmpeg -f x11grab -video_size 1600x940 -i :99 -frames:v 1 out.png`, drive with
+  `xdotool mousemove X Y click 1`.
+- `cargo test --workspace` = 91 tests (88 core + 3 bridge). The bridge tests render the
+  `Main` scene of `mobile_collection()`, not the old `Studio` scene.
